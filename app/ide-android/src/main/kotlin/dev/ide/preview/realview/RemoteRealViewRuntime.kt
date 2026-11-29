@@ -95,11 +95,14 @@ class RemoteRealViewRuntime(
                 request.smallestWidthDp,
                 request.rtl,
                 request.renderScale,
+                request.rawLayoutText,
+                request.attrResourceDirs.map { it.toString() }.toTypedArray(),
+                request.libraryAttrResourceDirs.map { it.toString() }.toTypedArray(),
             )
         } finally {
             currentStageListener = null
         } ?: run {
-            // :preview unreachable (not bound / died) → render in-process
+            // :preview unreachable (not bound / died): render in this process instead.
             localHoldsCaches = true
             return local.render(request)
         }

@@ -2300,8 +2300,25 @@ class IdeServices private constructor(
     internal val projectSync: ProjectSyncService
         get() = store.workspaceContainer.getService(PROJECT_SYNC_SERVICE)
 
-    /** True when this project's model comes from a foreign build system's files (Gradle compatibility mode). */
+    /** True when this project's model comes from a foreign build system's files (compatibility mode). */
     fun isCompatibilityMode(): Boolean = projectSync.isExternal()
+
+    /**
+     * The build system a compatibility-mode project is read from, as its importer names it ("Gradle", "Amper",
+     * or a plugin's). A project only the marker still claims (its importer is gone) was a Gradle import.
+     */
+    fun compatibilityBuildSystemName(): String = projectSync.importer()?.displayName ?: "Gradle"
+
+    /**
+     * True when [convertToNative] can make this project native. Only a Gradle import: converting moves the
+     * Gradle build files aside, and for another build system there is nothing to move, so its importer would
+     * keep claiming the folder and put the project straight back in compatibility mode.
+     */
+    fun canConvertToNative(): Boolean {
+        val importer = projectSync.importer()
+        return if (importer != null) importer.id == BuildSystemId.GRADLE_COMPAT
+        else projectSync.marker()?.importerId == BuildSystemId.GRADLE_COMPAT.value
+    }
 
     /** The notes recorded at import/sync time (what the importer couldn't fully extract). */
     fun compatibilityNotes(): List<String> = projectSync.marker()?.notes ?: emptyList()
@@ -2785,7 +2802,13 @@ class IdeServices private constructor(
                     it.apiContext = { apiLevelContext(module.id) }
                     it.permissionContext = { permissionContext(module.id) }
                     it.explicitApiMode = { explicitApiMode(module.id) }
-                    it.extensionCacheDir = store.rootPath.resolve(".platform/caches/kotlin-ext")
+                    // Shared across projects, like the library index segments: an entry is one jar's scan, keyed
+                    // by the jar's name, size and mtime and independent of the project, so every project that
+                    // depends on a jar reuses the one scan instead of decoding it again into its own folder.
+                    // With no shared root (the iOS embedded engine, a headless build) it stays in the project's own
+                    // `.platform/caches`, out of the user's source tree.
+                    it.extensionCacheDir = sharedCachesRoot?.resolve("caches")?.resolve("kotlin-ext")
+                        ?: store.rootPath.resolve(".platform/caches/kotlin-ext")
                     // Lowered Compose-preview declarations persist across launches, so the first preview after
                     // a reopen decodes instead of re-running overload resolution over the reachable closure.
                     // Per-module subdir: two modules can see the same dependency source file with different
@@ -3718,8 +3741,8 @@ class IdeServices private constructor(
      *  [dev.ide.core.services.ComposePreviewService.lowerComposePreview]). The on-device render host calls
      *  this, then composes [LoweredComposePreview] via the interpreter. */
     fun lowerComposePreview(
-        file: Path, text: String, functionName: String, arity: Int = 0,
-    ): LoweredComposePreview? = composePreview.lowerComposePreview(file, text, functionName, arity)
+        file: Path, text: String, functionName: String, arity: Int = 0, knownClean: Boolean = false,
+    ): LoweredComposePreview? = composePreview.lowerComposePreview(file, text, functionName, arity, knownClean)
 
     /** [text] patched into the last lowering of this preview when the edit only changed one literal, else null
      *  (see [dev.ide.core.services.ComposePreviewService.liveLiteralPreview]). Needs no engine lane. */
@@ -4881,6 +4904,15 @@ class IdeServices private constructor(
         return resolved.dexJars
     }
 
+    /** Whether the last real-view render inflated the layout from its text without a relink (diagnostics, tests). */
+    @Volatile var lastRealViewUsedRawLayout: Boolean = false
+        private set
+
+    /** The Preview page's "Skip aapt2 for layout-only edits" toggle (default on). */
+    private fun rawLayoutInflationEnabled(): Boolean =
+        projectPref("settings.${dev.ide.core.settings.BuiltInSettingsPages.PREVIEW}.${dev.ide.core.settings.BuiltInSettingsPages.LAYOUT_RAW_INFLATION}")
+            ?.toBooleanStrictOrNull() ?: true
+
     /** The logical dp of a pixel size at [density]: the preview frame is authored in dp and sent as pixels. */
     private fun dpOf(px: Int, density: Float): Int =
         if (density > 0f) (px / density).roundToInt() else px
@@ -4902,6 +4934,8 @@ class IdeServices private constructor(
         file: Path,
         text: String,
         request: dev.ide.preview.PreviewRequest,
+        /** False on the retry after a raw-layout render asked for the linked path ([RealViewRuntime.RAW_FALLBACK]). */
+        allowRaw: Boolean = true,
     ): LayoutPreviewResult? {
         // [repo] may be the last repository built rather than one matching this edit (see [layoutPreview]): the
         // real-view render reads resources from the linked table, not from it. Owned rendering draws from the
@@ -4959,14 +4993,25 @@ class IdeServices private constructor(
                 val archive = unpacked.resolveSibling(unpacked.fileName.toString().removeSuffix("-exploded") + ".aar")
                 if (!Files.isRegularFile(archive)) return@mapNotNull null
                 runCatching {
+                    // Shared across projects: the unpacked folder is named after the AAR's own path, which for a
+                    // downloaded library is the shared download cache, so every project gets the same folder for
+                    // the same AAR. The unpack is atomic, so the IDE and the preview process can race on it.
                     dev.ide.android.support.tools.AarExtractor.explode(
                         archive,
-                        store.rootPath.resolve(".platform").resolve("caches").resolve("preview-aar")
+                        (sharedCachesRoot?.resolve("caches") ?: store.rootPath.resolve(".platform").resolve("caches")).resolve("preview-aar")
                             .resolve(dev.ide.android.support.tools.AarExtractor.explodeDirName(archive)),
                     ).resDir
                 }.getOrNull()
             }).distinct()
-        val linked = if (sourceResources) null else previewResourceLinker?.link(
+        // A layout-only edit needs no relink when the runtime can inflate the layout's text itself: the last linked
+        // table still holds every other resource. reuseTable says null whenever aapt2 is needed after all.
+        val rawTable = if (sourceResources || !allowRaw || !runtime.inflatesRawLayouts || !rawLayoutInflationEnabled()) null
+        else previewResourceLinker?.reuseTable(
+            module, variant, resDirs, file, text, facet.namespace, facet.minSdk, facet.targetSdk,
+            progress = { _realViewProgress.value = PreviewProgress(it) },
+            libraryResDirs = libraryResDirs,
+        )
+        val linked = if (sourceResources) null else rawTable?.result ?: previewResourceLinker?.link(
             module,
             variant,
             resDirs,
@@ -5070,6 +5115,10 @@ class IdeServices private constructor(
             resourcePackages = if (sourceResources) listOf(facet.namespace) + libraryPackages(libraryResDirs) else emptyList(),
             layoutFile = if (sourceResources) liveLayoutFile(module, file, text) else null,
             builtResourceIds = if (sourceResources) AndroidBuildSystem.rJarPath(module, variant).resolveSibling("R.txt").takeIf { Files.isRegularFile(it) } else null,
+            rawLayoutText = rawTable?.text,
+            // Sent with every linked render, not only raw ones: the runtime reads them ahead of the first raw render.
+            attrResourceDirs = if (sourceResources) emptyList() else resDirs.filter { it !in libraryResDirs },
+            libraryAttrResourceDirs = if (sourceResources) emptyList() else libraryResDirs,
         ).apply {
             stageListener = { _realViewProgress.value = PreviewProgress(it) }
         }
@@ -5079,6 +5128,11 @@ class IdeServices private constructor(
             RealViewResult(null, error = t.message ?: t.javaClass.simpleName)
         }
         val tRendered = System.nanoTime()
+        lastRealViewUsedRawLayout = rawTable != null && result?.error == null
+        if (rawTable != null && result?.error?.startsWith(RealViewRuntime.RAW_FALLBACK) == true) {
+            Log.logger("ide.preview").info("real-view raw render declined (${result.error}); relinking")
+            return realViewPreview(module, repo, fingerprint, themeName, title, file, text, request, allowRaw = false)
+        }
         // The render is a live native Bitmap on device (no PNG round-trip) or PNG bytes as the portable form.
         val nativeImage = result?.nativeBitmap
         val png = result?.pngBytes
@@ -5110,7 +5164,7 @@ class IdeServices private constructor(
         fun ms(a: Long, b: Long) = (b - a) / 1_000_000
         Log.logger("ide.preview").info(
             "real-view host '${req.layoutName}': repo=${previewRepoNanos / 1_000_000}ms resolve=${ms(t0, tResolved)}ms (variant=${ms(t0, tVariant)} resDirs=${ms(tVariant, tResDirs)} libs=${ms(tResDirs, tResolved)}) " +
-                "link=${ms(tResolved, tLinked)}ms classpath=${ms(tLinked, tRender)}ms render=${ms(tRender, tRendered)}ms " +
+                "link=${ms(tResolved, tLinked)}ms${if (rawTable != null) " (raw: no relink)" else ""} classpath=${ms(tLinked, tRender)}ms render=${ms(tRender, tRendered)}ms " +
                 "stamp=${ms(tRendered, System.nanoTime())}ms" +
                 (previewAapt2Daemon?.let { " aapt2-daemon=${it.served} served/${it.declined} declined" } ?: "")
         )
@@ -6710,6 +6764,9 @@ class IdeServices private constructor(
             // while deps stream in (progress on `depsState`). Decoupling the two means a slow/offline resolve
             // can't drop a declaration: it stays in `module.toml` and the next open retries it.
             val pending = template.dependencies(templateArgs)
+            // Before the declarations are queued: the first resolve must already see a repository that
+            // only the template's own coordinates are served from.
+            template.repositories(templateArgs).forEach { services.dependencies.addRepository(it.name, it.url) }
             services.dependencies.setPendingDependencies(pending)
             return services
         }

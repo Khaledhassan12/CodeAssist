@@ -1,5 +1,10 @@
 package dev.ide.core
 
+import dev.ide.lang.LanguageId
+import dev.ide.lsp.LANGUAGE_SERVER_EP
+import dev.ide.lsp.LanguageServerConnection
+import dev.ide.lsp.LanguageServerContext
+import dev.ide.lsp.LanguageServerDefinition
 import dev.ide.platform.ExtensionPoint
 import dev.ide.plugin.PLUGIN_API_VERSION
 import dev.ide.plugin.Plugin
@@ -27,6 +32,17 @@ class LiveFirstBuild : Plugin {
 class LiveSecondBuild : Plugin {
     override fun register(reg: PluginRegistration) {
         reg.register(LIVE_EP, "live-2")
+    }
+}
+
+/** A plugin whose only contribution is a language server, like the Dart plugin's. */
+class LiveServerPlugin : Plugin {
+    override fun register(reg: PluginRegistration) {
+        reg.register(LANGUAGE_SERVER_EP, object : LanguageServerDefinition {
+            override val id = "live-toy"
+            override val languages = setOf(LanguageId("live-toy"))
+            override fun start(context: LanguageServerContext): LanguageServerConnection? = null
+        })
     }
 }
 
@@ -72,6 +88,45 @@ class PluginLiveInstallTest {
             assertTrue(env.installedPlugins.any { it.manifest.id == id })
             assertFalse(env.isPluginRunning(id))
             assertTrue(env.platform.extensions.extensions(LIVE_EP).isEmpty(), "nothing of it ran")
+        }
+    }
+
+    @Test
+    fun `a plugin allowed before it was uninstalled runs again when it is reinstalled while the app runs`() {
+        // The app launched without the plugin, so the launch's catalog kept none of the user's answer about it.
+        ApplicationEnvironment(consentedPluginIds = setOf(id)).use { env ->
+            assertIs<ApplicationEnvironment.PluginArrival.Listed>(env.pluginAppeared(first()))
+
+            assertFalse(env.pluginCatalog.needsConsent(id), "it was allowed before: nothing to ask")
+            assertTrue(env.pluginCatalog.isEnabled(id))
+            assertIs<ApplicationEnvironment.PluginReload.Reloaded>(env.loadPluginNow(id))
+            assertTrue(env.isPluginRunning(id))
+        }
+    }
+
+    @Test
+    fun `each load while the app runs is a new generation, so an open project can tell it has not taken it up`() {
+        ApplicationEnvironment(consentedPluginIds = setOf(id)).use { env ->
+            env.pluginAppeared(first())
+            env.loadPluginNow(id)
+            val atOpen = env.pluginLoadGeneration(id)
+
+            env.pluginRemoved(id)
+            env.pluginAppeared(first())
+            env.loadPluginNow(id)
+
+            assertTrue(env.isPluginRunning(id))
+            assertTrue(env.pluginLoadGeneration(id) != atOpen, "running again, but not the load the project opened with")
+        }
+    }
+
+    @Test
+    fun `a plugin turned off before it was uninstalled stays off when it is reinstalled`() {
+        ApplicationEnvironment(disabledPluginIds = setOf(id), consentedPluginIds = setOf(id)).use { env ->
+            env.pluginAppeared(first())
+
+            assertFalse(env.pluginCatalog.isEnabled(id))
+            assertFalse(env.pluginCatalog.needsConsent(id), "a refusal is not asked again")
         }
     }
 
@@ -136,6 +191,47 @@ class PluginLiveInstallTest {
             assertTrue(env.platform.extensions.extensions(LIVE_EP).isEmpty())
             assertTrue(env.installedPlugins.none { it.manifest.id == id })
             assertTrue(env.pluginCatalog.manifest(id) == null)
+        }
+    }
+
+    @Test
+    fun `a language server of a plugin turned on while the app runs is connected at once, and withdrawn when it is turned off`() {
+        ApplicationEnvironment().use { env ->
+            env.pluginAppeared(LiveBuild(id, "1", LiveServerPlugin::class.java.name))
+            env.setPluginChoices(emptySet(), setOf(id))
+            assertFalse(env.languageServers.hasServers)
+
+            env.loadPluginNow(id)
+            assertTrue(env.languageServers.hasServers, "turning the plugin on connects its server, with no restart")
+
+            env.unloadPluginNow(id)
+            assertFalse(env.languageServers.hasServers, "turning it off takes the server back")
+        }
+    }
+
+    @Test
+    fun `a new build of a running plugin keeps its language server connected`() {
+        ApplicationEnvironment().use { env ->
+            env.pluginAppeared(LiveBuild(id, "1", LiveServerPlugin::class.java.name))
+            env.setPluginChoices(emptySet(), setOf(id))
+            env.loadPluginNow(id)
+
+            assertIs<ApplicationEnvironment.PluginArrival.Reloaded>(env.pluginAppeared(LiveBuild(id, "2", LiveServerPlugin::class.java.name)))
+
+            assertTrue(env.languageServers.hasServers, "the new build's server replaces the old one")
+        }
+    }
+
+    @Test
+    fun `uninstalling a plugin withdraws its language server`() {
+        ApplicationEnvironment().use { env ->
+            env.pluginAppeared(LiveBuild(id, "1", LiveServerPlugin::class.java.name))
+            env.setPluginChoices(emptySet(), setOf(id))
+            env.loadPluginNow(id)
+
+            env.pluginRemoved(id)
+
+            assertFalse(env.languageServers.hasServers)
         }
     }
 

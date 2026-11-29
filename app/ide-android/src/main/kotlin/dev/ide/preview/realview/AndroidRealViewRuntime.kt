@@ -190,8 +190,7 @@ class AndroidRealViewRuntime(
         val pc = cachedContext(request, resourcesAp, classLoader, sig, vmFactory)
         val tCtx = System.nanoTime()
         val ctx = pc.context
-        val layoutId =
-            ctx.resources.getIdentifier(request.layoutName, "layout", request.packageName)
+        val layoutId = ctx.resources.getIdentifier(request.layoutName, "layout", request.packageName)
         if (layoutId == 0) return RealViewResult(
             null, error = "layout '${request.layoutName}' not found in linked resources"
         )
@@ -214,7 +213,8 @@ class AndroidRealViewRuntime(
             // Fallback: inflate through the PREVIEW context's inflater (which carries the VM view factory via
             // getSystemService), NOT the app context's — the app inflater has no factory, so interpreted
             // library/user views wouldn't be created and would fail to load from the boot class loader.
-            LayoutInflater.from(ctx).cloneInContext(ctx).inflate(layoutId, null, false)
+            val inflater = LayoutInflater.from(ctx).cloneInContext(ctx)
+            inflater.inflate(layoutId, null, false)
         }
 
         ToolsListItems.apply(root, request.packageName, vmFactory)
@@ -487,7 +487,7 @@ class AndroidRealViewRuntime(
             .hashCode().toString()
     }
 
-    private companion object {
+    internal companion object {
         const val GESTURE_NAV_BAR_DP = 24
 
         /** The jars holding a module's `R` classes: the preview's own (its link's ids) or, without one, the

@@ -98,6 +98,15 @@ object AndroidIde {
         // most once; non-destructive.
         runCatching { manager.importLegacyProjects() }
 
+        // Delete per-project cache folders that moved to the shared root in a later build. Off the main thread
+        // (it can delete hundreds of MB the first time), and the real IDE's job alone: the plugin sandbox shares
+        // these files.
+        if (!sandbox) {
+            Thread({ runCatching { manager.pruneStaleProjectCaches() } }, "stale-project-caches")
+                .apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+                .start()
+        }
+
         val analytics = buildAnalytics(context, manager, home)
 
         // Crash breadcrumb: the 32-bit-ART SIGSEGV is a native fault, uncatchable in-process — so read what the
@@ -126,6 +135,8 @@ object AndroidIde {
         // reason as analytics: it is built from transport config the manager knows nothing about. An empty
         // URL or key leaves it unconfigured and the store falls back to the bundled catalog.
         manager.applicationContainer.registerServiceIfAbsent(STORE_CATALOG_SOURCE) { buildStoreSource() }
+        // 3.51.0 kept a Wireless debugging (adb) pairing key in the app's files; that install route is gone.
+        java.io.File(appContext.filesDir, "adb").takeIf { it.exists() }?.let { runCatching { it.deleteRecursively() } }
         // Sign-in and submissions. Built here too, and held so MainActivity can hand the OAuth deep link
         // straight to the instance the engine is using rather than a second one with no session in it.
         // OS notifications for the in-app center. Registered before the backend builds the center, which
@@ -139,6 +150,10 @@ object AndroidIde {
             ReturnReminders.attach(appContext)
             manager.applicationContainer.registerServiceIfAbsent(dev.ide.core.RETURN_NUDGE_HOST) { ReturnReminders }
             ReturnReminders.flushEvents(appContext, analytics)
+            // The daily challenge: today's problem is out, and it closes soon with a streak on the line.
+            ChallengeReminders.attach(appContext)
+            manager.applicationContainer.registerServiceIfAbsent(dev.ide.core.CHALLENGE_REMINDER_HOST) { ChallengeReminders }
+            ChallengeReminders.flushEvents(appContext, analytics)
         }
         val supabaseAccounts = buildStoreAccounts(appContext)
         val storeAccounts: dev.ide.store.StoreAccountService =
@@ -554,6 +569,10 @@ object AndroidIde {
             legacyPluginDirs = if (sandbox) emptyMap() else mapOf(
                 "dev.codeassist.dart" to listOf(File(context.filesDir, "dart-plugin").toPath()),
             ),
+            // Debug builds sign with this install's own key (private storage), so apps can be registered with
+            // Android's developer verification; an app installed with the old shared key keeps it for updates.
+            userDebugKeystore = File(context.filesDir, "signing/debug.keystore").toPath(),
+            installedSignerSha256 = { pkg -> InstalledSigner.sha256(context, pkg) },
         ).also {
             managerRef.set(it)
             it.applyMemoryMode()

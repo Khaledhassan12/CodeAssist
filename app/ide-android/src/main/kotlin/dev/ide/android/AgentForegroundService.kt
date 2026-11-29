@@ -85,7 +85,7 @@ class AgentForegroundService : Service() {
             if (manager != null && manager.getNotificationChannel(CHANNEL_ID) == null) {
                 manager.createNotificationChannel(
                     NotificationChannel(CHANNEL_ID, "AI agent", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "Shown while the CodeAssist AI agent is working or the Claude link is on"
+                        description = "Shown while the CodeAssist AI agent is working or the AI link is on"
                     },
                 )
             }
@@ -144,7 +144,13 @@ object AgentForeground {
         when {
             next == null -> if (running) {
                 running = false
-                runCatching { context.stopService(intent) }
+                // NOT stopService: a turn that ends right after it began stops the service before its first
+                // onStartCommand ran, and a service started with startForegroundService that never calls
+                // startForeground crashes the app ("did not then call Service.startForeground()"). Start it
+                // once more instead: with no content, onStartCommand enters the foreground and then stops itself.
+                // Only when the app is not in front does that throw; then a plain stop is all that is left.
+                runCatching { context.startForegroundService(intent) }
+                    .onFailure { runCatching { context.stopService(intent) } }
             }
             !running -> {
                 // Allowed only while the app is in front, which is when a turn starts or the link is switched on.
@@ -178,15 +184,16 @@ object AgentForeground {
         if (relay.enabled) {
             val text = when (relay.status) {
                 UiMcpRelayStatus.CONNECTED ->
-                    if (relay.inFlight > 0) "Claude is working on the open project." else "Claude can reach the open project."
+                    if (relay.inFlight > 0) "An AI app is working on the open project." else "AI apps can reach the open project."
                 UiMcpRelayStatus.OFFLINE -> "No connection. Retrying…"
                 UiMcpRelayStatus.SIGNED_OUT -> "Sign in to CodeAssist again to reconnect."
                 UiMcpRelayStatus.IN_USE -> "This link belongs to another account."
                 UiMcpRelayStatus.REPLACED -> "The link was opened in another CodeAssist."
+                UiMcpRelayStatus.UNAVAILABLE -> "The relay server is unavailable right now. Trying again in a few minutes."
                 UiMcpRelayStatus.CONNECTING, UiMcpRelayStatus.OFF -> "Connecting…"
             }
             return AgentForegroundService.Content(
-                title = "Claude link is on", text = text,
+                title = "AI link is on", text = text,
                 stopAction = AgentForegroundService.ACTION_STOP_LINK, stopLabel = "Turn off",
             )
         }

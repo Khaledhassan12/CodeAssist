@@ -102,6 +102,15 @@ private const val MAX_PREVIEW_PX = 2400
 /** Fall back to the in-process renderer if the `:preview` session streams no frame within this long of opening. */
 private const val REMOTE_FIRST_FRAME_TIMEOUT_MS = 6_000L
 
+/** After [REMOTE_FIRST_FRAME_TIMEOUT_MS], how often the watchdog asks `:preview` whether it is still working. */
+private const val REMOTE_WATCH_POLL_MS = 1_000L
+
+/** At the cap, `:preview`'s main thread on one task this long is reported as `stuck` rather than `timeout`. */
+private const val REMOTE_STUCK_MS = 10_000L
+
+/** The longest a working `:preview` gets to produce a first frame before the in-process renderer takes over. */
+private const val REMOTE_FIRST_FRAME_CAP_MS = 30_000L
+
 /** How often a running remote preview is checked for an endless animation (see [EndlessAnimationWatch]). */
 private const val ENDLESS_ANIMATION_CHECK_MS = 1_000L
 /** How long a preview's frame must stay unchanged before it is saved as its last frame (see PreviewFrameCache). */
@@ -185,7 +194,9 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
                                 ?: emptyList()
                         }
                         ensurePreviewPassCurrent()
-                        if (outcome is PreviewOutcome.Unavailable) timeline.finish("notInterpretable")
+                        if (outcome is PreviewOutcome.Unavailable) {
+                            timeline.finish("notInterpretable", dev.ide.core.services.PreviewRefusalCategory.of(outcome.reasons))
+                        }
                         value = when (outcome) {
                             is PreviewOutcome.Render -> PreviewState.Ready(outcome.lowered)
                             is PreviewOutcome.Unavailable -> PreviewState.NotInterpretable(outcome.reasons)
@@ -375,7 +386,7 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
                                 resRoots = remoteRes?.first ?: emptyArray(), namespace = remoteRes?.second ?: "",
                                 widthPx = widthPx, heightPx = heightPx, density = density, night = night,
                                 wrapContent = wrapContent, frameKey = frameKey,
-                                onUnavailable = { timeline.mark("fallback"); useRemote = false },
+                                onUnavailable = { cause -> timeline.mark("fallback"); timeline.fallbackCause = cause; useRemote = false },
                                 timeline = timeline,
                                 onPartialError = { remotePartial = it },
                                 sandbox = sandboxIds,
@@ -426,6 +437,7 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
                 hooks = PreviewSandboxPolicy(SandboxCategory.entries.toSet(), stubOnDeny = false),
             )
         }
+        val timing = remember(code) { LessonPreviewTiming() }
         val state by produceState<PreviewState>(PreviewState.Loading, code) {
             // Same first-run resilience as [Preview]: the hidden Compose scratch's androidx.compose.* download +
             // attach may still be in flight, so `Text`/`Column`/`remember` don't resolve yet. Stay in Loading
@@ -434,11 +446,15 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
             var attempts = 0
             while (true) {
                 val lowered = previewAttempt { backend.lowerLessonComposePreview(code) }
-                if (lowered != null) { ensurePreviewPassCurrent(); value = PreviewState.Ready(lowered); break }
+                if (lowered != null) {
+                    timing.lowered(attempts + 1)
+                    ensurePreviewPassCurrent(); value = PreviewState.Ready(lowered); break
+                }
                 val ready = previewAttempt { backend.lessonComposePreviewReady() } ?: true
                 if (ready || attempts++ >= PREVIEW_READY_MAX_ATTEMPTS) {
                     val why = (previewAttempt { backend.lessonComposePreviewDiagnostics(code) } ?: emptyList())
                         .ifEmpty { listOf("no reason reported (analysis returned nothing)") }
+                    timing.gaveUp(attempts)
                     ensurePreviewPassCurrent()
                     value = PreviewState.NotInterpretable(why)
                     break
@@ -491,6 +507,8 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
                             }
                         }
                         PreviewVariants(renderer, s.lowered, onErr, onPartial)
+                        // Runs after the frame that composed the card, so the gap since lowering is its render.
+                        LaunchedEffect(s) { withFrameNanos { }; timing.onScreen() }
                     }
                     is PreviewState.NotInterpretable -> Text(
                         "Preview not interpretable", color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -506,6 +524,49 @@ class AndroidComposePreviewHost(private val backend: IdeServicesBackend) : Compo
         data class Ready(val lowered: LoweredComposePreview) : PreviewState
         data class NotInterpretable(val reasons: List<String>) : PreviewState
     }
+}
+
+private val lessonPerf = Log.logger("learn.perf")
+
+/**
+ * The one `learn.perf` line a lesson preview logs: how long from the preview starting to its card on screen,
+ * split into lowering (with how many polls it took while the libraries attached) and the first render. The
+ * process uptime says whether it ran right after the app started, when other startup work competes with it.
+ */
+private class LessonPreviewTiming {
+    private val startedMs = SystemClock.elapsedRealtime()
+    private var loweredMs = 0L
+    private var attempts = 0
+    private var logged = false
+
+    fun lowered(attempts: Int) {
+        loweredMs = SystemClock.elapsedRealtime()
+        this.attempts = attempts
+    }
+
+    fun onScreen() {
+        if (logged || loweredMs == 0L) return
+        logged = true
+        val now = SystemClock.elapsedRealtime()
+        lessonPerf.info(
+            "lesson card on screen ${seconds(now - startedMs)} after its preview started — lowering " +
+                "${seconds(loweredMs - startedMs)} ($attempts ${if (attempts == 1) "attempt" else "attempts"}), " +
+                "first render ${seconds(now - loweredMs)}; process up ${processUptime()}",
+        )
+    }
+
+    fun gaveUp(attempts: Int) {
+        if (logged) return
+        logged = true
+        lessonPerf.info(
+            "lesson preview not interpretable after ${seconds(SystemClock.elapsedRealtime() - startedMs)} " +
+                "($attempts polls); process up ${processUptime()}",
+        )
+    }
+
+    private fun seconds(ms: Long) = String.format(java.util.Locale.ROOT, "%.1fs", ms / 1000.0)
+
+    private fun processUptime() = seconds(SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis())
 }
 
 /**
@@ -629,7 +690,9 @@ private fun RemoteComposePreview(
     wrapContent: Boolean,
     /** Where this preview's last frame is kept ([PreviewFrameCache]): shown until the first live frame, then updated. */
     frameKey: String? = null,
-    onUnavailable: () -> Unit,
+    /** Called with why: `open_failed`, `error`, `gone` (`:preview` died or dropped the session), `stuck` (its main
+     *  thread hung on one task) or `timeout` (no frame within [REMOTE_FIRST_FRAME_CAP_MS]). */
+    onUnavailable: (cause: String) -> Unit,
     timeline: PreviewOpenTimeline? = null,
     onPartialError: (String?) -> Unit,
     sandbox: List<String>,
@@ -707,7 +770,7 @@ private fun RemoteComposePreview(
                 // in-process attempt fails too, IT reports the problem through the usual chip.
                 remoteLog.warn("isolated preview render failed, falling back in-process: $message")
                 broken = true
-                main.post { fallback() }
+                main.post { fallback("error") }
             }
             override fun onContentSize(widthPx: Int, heightPx: Int) { main.post { contentSize = IntSize(widthPx, heightPx) } }
             override fun onPartialError(message: String?) { main.post { partial(message) } }
@@ -724,7 +787,7 @@ private fun RemoteComposePreview(
             timeline?.mark("openDone")
             main.post {
                 if (disposed) { s?.let(::release) }
-                else { sessionBox[0] = s; sessionEpoch++; if (s == null) fallback() }
+                else { sessionBox[0] = s; sessionEpoch++; if (s == null) fallback("open_failed") }
             }
         }.apply { isDaemon = true; name = "compose-preview-open"; start() }
         onDispose { disposed = true; sessionBox[0]?.let(::release); sessionBox[0] = null }
@@ -762,10 +825,37 @@ private fun RemoteComposePreview(
         watch.onActivity(SystemClock.uptimeMillis()) // a rotate / night toggle: the user is looking at it
         withContext(Dispatchers.IO) { s.resize(widthPx, heightPx, density, night) }
     }
-    // First-frame watchdog: no frame within the deadline → fall back in-process.
-    // Counted from when the session has a program: one opened ahead of its lowering has nothing to draw until then.
+    // First-frame watchdog. Counted from when the session has a program: one opened ahead of its lowering has
+    // nothing to draw until then. Past [REMOTE_FIRST_FRAME_TIMEOUT_MS] without a frame it asks `:preview` whether it
+    // is still there rather than giving up: it used to fall back at 6 s, and on a slow device (or with a heavy first
+    // composition) the in-process fallback then redid the whole render inside the IDE, so the wait grew by another
+    // render on the IDE's own main thread. It falls back when `:preview` is gone, or at [REMOTE_FIRST_FRAME_CAP_MS].
     LaunchedEffect(sessionEpoch, lowered != null) {
-        if (sessionBox[0] != null && lowered != null) { delay(REMOTE_FIRST_FRAME_TIMEOUT_MS); if (frameSize == null) fallback() }
+        val s = sessionBox[0] ?: return@LaunchedEffect
+        if (lowered == null) return@LaunchedEffect
+        delay(REMOTE_FIRST_FRAME_TIMEOUT_MS)
+        var waited = REMOTE_FIRST_FRAME_TIMEOUT_MS
+        while (frameSize == null) {
+            val busy = withContext(Dispatchers.IO) { s.busyForMs() }
+            // Only a `:preview` that is gone is given up on early. One that answers keeps its session: a heavy first
+            // composition is one long main-thread task, so "busy" alone can't tell slow from hung, and in-process
+            // would run that same composition on the IDE's main thread. At the cap, the cause says which it was.
+            val cause = when {
+                busy == null || busy < 0 -> "gone"
+                waited < REMOTE_FIRST_FRAME_CAP_MS -> null
+                busy >= REMOTE_STUCK_MS -> "stuck"
+                else -> "timeout"
+            }
+            // The first frame may have landed during that Binder call.
+            if (frameSize != null) break
+            if (cause != null) {
+                remoteLog.warn("no first frame from :preview after ${waited}ms ($cause, main thread busy ${busy ?: "?"}ms): falling back in-process")
+                fallback(cause)
+                return@LaunchedEffect
+            }
+            delay(REMOTE_WATCH_POLL_MS)
+            waited += REMOTE_WATCH_POLL_MS
+        }
     }
     // Hand the pane's TextureView surface to the session once a content frame has streamed in (`:preview` applies it
     // after its next content frame too). Re-sent when the surface or the session changes; detached when the surface

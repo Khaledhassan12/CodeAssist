@@ -396,7 +396,7 @@ open class MainActivity : ComponentActivity() {
                 onDispose { registration?.dispose() }
             }
             androidx.compose.foundation.layout.Box {
-                if (b != null) androidx.compose.foundation.layout.Box {
+                if (b != null) StatusBand(inSandbox, b.agent) {
                     CodeAssistApp(
                         b,
                         fileActions = fileActions,
@@ -409,8 +409,6 @@ open class MainActivity : ComponentActivity() {
                         onNotificationTargetHandled = { notificationTarget.value = null },
                         onProjectOpenChange = { projectOpen.value = it },
                     )
-                    // The sandbox looks exactly like the IDE it was started from; say which one this is.
-                    if (inSandbox) SandboxBand() else McpBand(b.agent)
                 }
                 // Over the app while it composes its first frames, then fades out (see LaunchSplash).
                 if (!splashDone.value) {
@@ -482,11 +480,13 @@ open class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (!inSandbox) ReturnReminders.used(this, entering = true, returnRemindersEnabled(), returnRemindersHoldout())
+        if (!inSandbox) ChallengeReminders.used(this, challengeRemindersEnabled())
     }
 
     override fun onStop() {
         // Leaving is when a reminder is scheduled from: the app was in use until now.
         if (!inSandbox) ReturnReminders.used(this, entering = false, returnRemindersEnabled(), returnRemindersHoldout())
+        if (!inSandbox) ChallengeReminders.used(this, challengeRemindersEnabled())
         super.onStop()
     }
 
@@ -494,6 +494,12 @@ open class MainActivity : ComponentActivity() {
     private fun returnRemindersEnabled(): Boolean? {
         val settings = session?.backend?.settings ?: return null
         return runCatching { settings.preference(ReturnReminders.ENABLED_PREF) != "false" }.getOrNull()
+    }
+
+    /** The daily-challenge switch in Settings, or null before the engine is up, when the last value read stands. */
+    private fun challengeRemindersEnabled(): Boolean? {
+        val settings = session?.backend?.settings ?: return null
+        return runCatching { settings.preference(ChallengeReminders.ENABLED_PREF) != "false" }.getOrNull()
     }
 
     private fun returnRemindersHoldout(): Boolean? =

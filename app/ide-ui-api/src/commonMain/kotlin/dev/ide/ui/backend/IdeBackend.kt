@@ -1024,6 +1024,10 @@ data class UiAgentProvider(
     val apiKey: String = "",
     /** Further keys, tried in order when [apiKey] (or the key before) hits a limit or is rejected. */
     val backupKeys: List<String> = emptyList(),
+    /** The key field's hint (the shape of this provider's keys), or blank. */
+    val keyPlaceholder: String = "",
+    /** Where the user creates a key for this provider, or null. */
+    val keyUrl: String? = null,
 )
 
 /** Provider/model selection and permission mode, for the chat drawer header, key manager, and settings. */
@@ -1554,9 +1558,10 @@ data class UiImportPreview(
 )
 
 /**
- * Details of a Gradle **compatibility-mode** project (see [ProjectService.compatibilityInfo]). The project's
- * Gradle scripts were read statically, not evaluated, so its model is a best-effort approximation: builds and
- * dependency resolution may fail, and versions/config the reader couldn't extract are listed in [notes].
+ * Details of a **compatibility-mode** project (see [ProjectService.compatibilityInfo]): one whose model is read
+ * from a foreign build system's files (Gradle, Amper, or one a plugin contributes). The files were read
+ * statically, not evaluated, so its model is a best-effort approximation: builds and dependency resolution may
+ * fail, and versions/config the reader couldn't extract are listed in [notes].
  */
 data class UiCompatibilityInfo(
     val summary: String,
@@ -1569,6 +1574,14 @@ data class UiCompatibilityInfo(
      * [ProjectService.setKmpTarget].
      */
     val kmpTarget: String? = null,
+    /** The build system the model is read from, as the importer names it ("Gradle", "Amper", "Python"). */
+    val buildSystem: String = "Gradle",
+    /**
+     * True when the project can be converted to a native one ([ProjectService.convertToNative]). Only a Gradle
+     * import can: converting moves the Gradle build files aside, and for any other build system there is
+     * nothing it would move, so the importer would keep claiming the folder and the mode would come straight back.
+     */
+    val canConvert: Boolean = true,
 )
 
 /**

@@ -1,12 +1,24 @@
 package dev.ide.ui.screens
 
+import dev.ide.ui.LocalBackendText
 import dev.ide.ui.platform.excludeSystemGestures
 import dev.ide.ui.backend.RunGutter
 import dev.ide.ui.backend.TestOutput
 import dev.ide.ui.LocalPluginFileOpener
 import dev.ide.ui.LocalPluginNavigator
 import dev.ide.ui.theme.Ide
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import dev.ide.ui.platform.transientStatusBarHeight
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -93,6 +105,9 @@ import kotlinx.coroutines.withContext
 /** The Learn task banner while a lesson runs in this project, provided by [EditorScreen]; null otherwise. */
 internal val LocalLessonBanner = androidx.compose.runtime.staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 
+/** The open project's notice about a plugin it needs and does not have, provided by [EditorScreen]; null otherwise. */
+internal val LocalProjectNotice = androidx.compose.runtime.staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+
 @Composable
 internal fun EditorCenter(
     state: IdeUiState,
@@ -137,8 +152,9 @@ internal fun EditorCenter(
     }
     val pluginNavigator = LocalPluginNavigator.current
     val pluginFileOpener = LocalPluginFileOpener.current
-    // Gradle compatibility mode: non-null only for a project imported from Gradle. Drives the top-bar compat
-    // chip + the details banner below the toolbar; the chip toggles the banner. `compatEpoch` re-keys
+    // Compatibility mode: non-null only for a project whose model a foreign build system's files own (Gradle,
+    // Amper, a plugin's importer). Drives the top-bar compat chip + the details banner below the toolbar; the
+    // chip toggles the banner. `compatEpoch` re-keys
     // the disk read so a convert/revert (which drops/re-adds the marker without changing rootPath) refreshes it
     // — otherwise the cached non-null value would leave a ghost banner/chip after converting.
     var compatEpoch by remember(project.rootPath) { mutableStateOf(0) }
@@ -239,10 +255,23 @@ internal fun EditorCenter(
     UiPluginHost.ensureLoaded()
     val rightPrimary = ToolWindowRegistry.forAnchor(ToolWindowAnchor.RIGHT).firstOrNull()
     val claudeLink = dev.ide.ui.components.rememberClaudeLinkState(state.backend)
-    Box(modifier) {
-        Column(Modifier.fillMaxSize().background(Ide.colors.editorBg)) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var topInWindow by remember { mutableStateOf(0.dp) }
+    Box(
+        modifier.onGloballyPositioned { topInWindow = with(density) { it.positionInWindow().y.toDp() } },
+    ) {
+        // Zen mode hid the status bar, and a swipe in from the top shows it again floating over the window, on top of
+        // the tabs strip and its controls. The strip moves down for as long as it is there.
+        // Only what the window does not already give: with the bar back for good (the app resumed in zen mode) the
+        // root pads for it and this view starts below it, so it adds nothing; over a transient bar it starts at 0.
+        val barPad by androidx.compose.animation.core.animateDpAsState(
+            if (state.zenMode) (transientStatusBarHeight() - topInWindow).coerceAtLeast(0.dp) else 0.dp,
+            tween(Motion.BASE, easing = Motion.quiet),
+            label = "zenStatusBar",
+        )
+        Column(Modifier.fillMaxSize().background(Ide.colors.editorBg).padding(top = barPad)) {
             // Zen mode drops the bar; the tabs strip carries its way out.
-            if (!state.zenMode) EditorTopBar(
+            ChromeSlide(!state.zenMode) { EditorTopBar(
                 projectName = project.name,
                 indexStatus = indexStatus,
                 onToggleNav = { state.toggleLeftSidebar() },
@@ -275,7 +304,7 @@ internal fun EditorCenter(
                 onToggleConsole = { state.consoleOpen = !state.consoleOpen },
                 consoleOpen = state.consoleOpen,
                 rightToolIconId = rightPrimary?.iconId,
-                rightToolTitle = rightPrimary?.title ?: "",
+                rightToolTitle = rightPrimary?.title?.let { LocalBackendText.current.tr(it) } ?: "",
                 rightToolBusy = rightPrimary?.busy?.invoke(state.backend) == true,
                 rightToolOpen = state.selectedRightPanel != null,
                 onToggleRightTool = { rightPrimary?.let { state.toggleRightPanel(it.id) } },
@@ -307,13 +336,14 @@ internal fun EditorCenter(
                 onUseWithClaude = if (claudeLink.available) {
                     { pluginNavigator(dev.ide.ui.backend.AgentService.SCREEN_USE_WITH_CLAUDE) }
                 } else null,
-            )
+            ) }
             // Everything under the top bar: the editor proper. A wide layout lays it out between its tool-window
             // stripes and panes (via [frame]) so the bar spans the whole window above them, IntelliJ-style.
             val editorBody: @Composable () -> Unit = {
                 Column(Modifier.fillMaxSize().background(Ide.colors.editorBg)) {
                     // A running lesson's task banner: under the top bar, above the notices and the file tabs.
                     LocalLessonBanner.current?.invoke()
+                    LocalProjectNotice.current?.invoke()
                     DepsProgressBar(depsState) { depsScope.launch { state.backend.deps.retryDependencyResolution() } }
                     // Hoisted so the notice strip can report the count and the banner can render the cards from the
                     // same state; two holders would disagree about which warnings had been dismissed.
@@ -325,12 +355,13 @@ internal fun EditorCenter(
                     // The three that are a single sentence live in the strip; the three that need a card of their own
                     // contribute a summary line whose action reveals that card, so at most one card is ever open.
                     val notices = buildList {
-                        if (compatInfo != null && !showCompatBanner && !compatHidden) {
+                        val compat = compatInfo
+                        if (compat != null && !showCompatBanner && !compatHidden) {
                             add(
                                 EditorNotice(
                                     id = "gradle-compat",
                                     level = NoticeLevel.Warning,
-                                    summary = stringResource(Res.string.gradle_mode_title),
+                                    summary = stringResource(Res.string.gradle_mode_title, compat.buildSystem),
                                     actionLabel = stringResource(Res.string.show_details),
                                     onAction = { showCompatBanner = true },
                                 ),
@@ -418,11 +449,18 @@ internal fun EditorCenter(
                         onCloseToLeft = { state.closeToLeft(it) },
                         onCloseAll = { state.closeAll() },
                         backend = state.backend,
-                        trailing = if (state.zenMode) ({ ZenExitButton { state.setZen(false) } }) else null,
+                        trailing = if (state.zenMode) ({
+                            // The breadcrumb row went with the rest of the chrome; its view switch stays, so a tab
+                            // can still change between code, blocks and preview.
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (active != null) ActiveViewModeToggle(state, active, hasPreview)
+                                ZenExitButton { state.setZen(false) }
+                            }
+                        }) else null,
                     )
                     if (active != null) {
                         EditorDaemonEffect(state, active, indexStatus) { hasPreview = it }
-                        if (!state.zenMode) BreadcrumbBar(state, active, hasPreview)
+                        ChromeSlide(!state.zenMode) { BreadcrumbBar(state, active, hasPreview) }
                         // The code editor and the preview, each as a Modifier-parameterized slot, so the single-pane modes
                         // and the Split layout can place the SAME surfaces without duplicating their (long) wiring.
                         // The editor is covered when an app-level overlay sits on top of it: the command palette or a
@@ -575,7 +613,7 @@ internal fun EditorCenter(
                         when (active.viewMode) {
                             // Guard: only render blocks while the `blocks` plugin is enabled; otherwise fall through to
                             // the code surface (the toggle omits Blocks when disabled, so this is defence-in-depth).
-                            EditorViewMode.Blocks -> if (state.blocksEnabled) BlockEditor(
+                            EditorViewMode.Blocks -> if (state.blocksEnabled && state.blocksFit(active.session.doc.chars.length)) BlockEditor(
                                 path = active.path,
                                 session = active.session,
                                 backend = state.backend,
@@ -627,6 +665,19 @@ internal fun EditorCenter(
             }
         }
     }
+}
+
+/**
+ * Slides a piece of editor chrome (the top bar, the breadcrumb row) away and back as zen mode turns on and off,
+ * so the editor grows into its room instead of the whole screen jumping.
+ */
+@Composable
+private fun ColumnScope.ChromeSlide(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(Motion.BASE, easing = Motion.quiet)) + fadeIn(tween(Motion.BASE, easing = Motion.soft)),
+        exit = shrinkVertically(tween(Motion.BASE, easing = Motion.quiet)) + fadeOut(tween(Motion.FAST, easing = Motion.soft)),
+    ) { content() }
 }
 
 /** Zen mode's way out, at the end of the tabs strip. It opts out of the screen edge's back-gesture zone, which
