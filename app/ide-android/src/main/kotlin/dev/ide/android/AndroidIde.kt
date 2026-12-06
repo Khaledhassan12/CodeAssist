@@ -57,6 +57,10 @@ private const val ANR_FRAMES_CHARS = 4_000
  * desktop runs, surfaced through the same `IdeServicesBackend`.
  */
 object AndroidIde {
+    /** The backend's screen trail, once there is a backend: the analytics log sink is built before it. */
+    @Volatile
+    private var trailSource: (() -> String?)? = null
+
 
     /**
      * How [dev.ide.core.BackgroundThreads] lower themselves here: nice 5, a third of a normal thread's CPU share
@@ -135,8 +139,13 @@ object AndroidIde {
         // reason as analytics: it is built from transport config the manager knows nothing about. An empty
         // URL or key leaves it unconfigured and the store falls back to the bundled catalog.
         manager.applicationContainer.registerServiceIfAbsent(STORE_CATALOG_SOURCE) { buildStoreSource() }
-        // 3.51.0 kept a Wireless debugging (adb) pairing key in the app's files; that install route is gone.
+        // 3.51.0 kept a Wireless debugging (adb) pairing key in the app's files and a notification channel for
+        // pairing; that install route is gone, so both go too.
         java.io.File(appContext.filesDir, "adb").takeIf { it.exists() }?.let { runCatching { it.deleteRecursively() } }
+        runCatching {
+            appContext.getSystemService(android.app.NotificationManager::class.java)
+                ?.deleteNotificationChannel("wireless_debugging")
+        }
         // Sign-in and submissions. Built here too, and held so MainActivity can hand the OAuth deep link
         // straight to the instance the engine is using rather than a second one with no session in it.
         // OS notifications for the in-app center. Registered before the backend builds the center, which
@@ -220,6 +229,7 @@ object AndroidIde {
                 NotificationManagerCompat.from(appContext).areNotificationsEnabled()
             },
         )
+        trailSource = backend::crashTrail
         // The owned layout renderer draws through Compose; the layout services hand its output to plugins as pixels.
         val layoutFonts = androidx.compose.ui.text.font.createFontFamilyResolver(appContext)
         backend.ownedLayoutRasterizer = dev.ide.core.backend.OwnedLayoutRasterizer { r, w, h ->
@@ -313,6 +323,8 @@ object AndroidIde {
                 mapOf("duration_ms" to ((System.nanoTime() - startNs) / 1_000_000).toString())
             )
         }
+        // Plugins: their load times, the daily inventory, and from now on their own numbers and language servers.
+        if (!sandbox) runCatching { backend.reportPluginTelemetry() }
 
         // The agent outlives the screen (a long turn, the Claude link): keep the process alive and say so.
         if (!sandbox) {
@@ -1066,7 +1078,7 @@ object AndroidIde {
         )
         // Bridge the logging facade to analytics: caught ERROR logs become scrubbed `error_logged` events
         // (no messages/paths). No-ops while the service is disabled, and starts working on consent.
-        addSink(AnalyticsLogSink(service, ignore = { dev.ide.core.PluginSandbox.isRelayed(it) }))
+        addSink(AnalyticsLogSink(service, ignore = { dev.ide.core.PluginSandbox.isRelayed(it) }, trail = { trailSource?.invoke() }))
         return service
     }
 
