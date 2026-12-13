@@ -56,6 +56,9 @@ class StoreModeration(
     private val known = HashMap<String, PendingSubmission>()
     private val knownLock = dev.ide.store.impl.platform.StoreLock()
 
+    /** Drop the last queue read, for an account switch: the rows were the other account's to act on. */
+    fun forgetQueue() = knownLock.withLock { known.clear() }
+
     fun queue(): UiModerationQueue {
         if (!available()) return UiModerationQueue(error = "Moderation is not available in this build")
         return when (val result = moderation.queue()) {
@@ -242,6 +245,7 @@ class StoreModeration(
         screenshotPaths = screenshotPaths,
         iconPath = iconPath,
         edits = editsAgainst(listingPatch, listing),
+        translations = proposedTranslations?.mapValues { (_, t) -> dev.ide.ui.backend.UiListingText(t.title, t.summary, t.description) },
         submitter = submitter?.let {
             UiSubmissionSubmitter(
                 userId = it.userId,
@@ -263,6 +267,7 @@ class StoreModeration(
             iconPath = listing.iconPath,
             screenshots = listing.screenshots,
             installs = listing.installs,
+            translations = listing.translations.mapValues { (_, t) -> dev.ide.ui.backend.UiListingText(t.title, t.summary, t.description) },
         ),
     )
 
