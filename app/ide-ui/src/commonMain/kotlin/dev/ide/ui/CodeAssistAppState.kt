@@ -203,8 +203,15 @@ class CodeAssistAppState(
 
     /** The home screen's selected bottom-nav tab (project picker / store / learn). Lives here, not in the
      *  per-project [IdeUiState], so it survives across the landing session and resets only on a full relaunch. */
-    var homeTab: HomeTab by mutableStateOf(HomeTab.Projects)
-        private set
+    var homeTab: HomeTab
+        get() = homeTabState
+        private set(value) {
+            // Home is one screen whose tabs are as different as screens (a project list, the store, the AI chat),
+            // so a tab change is reported like a screen change: the frame telemetry groups slow frames by it.
+            if (value != homeTabState) backend.diagnostics.countFeature(UiFeatures.homeTab(value.name))
+            homeTabState = value
+        }
+    private var homeTabState: HomeTab by mutableStateOf(HomeTab.Projects)
 
     /**
      * Whether the user has a project open: set when one is opened, created or imported (or a lesson's workspace
@@ -366,7 +373,7 @@ class CodeAssistAppState(
 
     var configModule: String? by mutableStateOf(null)
         private set
-    var modulesTab: ModulesTab by mutableStateOf(ModulesTab.Settings)
+    var modulesTab: ModulesTab by mutableStateOf(ModulesTab.App)
         private set
     var keystoreImportPath: String? by mutableStateOf(null)
         private set
@@ -755,7 +762,7 @@ class CodeAssistAppState(
     /** The keystore manager's "assign to a build" jump: one android-app module goes straight to its Signing
      *  tab, otherwise the module list opens on Signing. */
     fun openSigningAssignment() {
-        openModuleConfig(backend.signing.signableModules().singleOrNull(), ModulesTab.Signing)
+        openModuleConfig(backend.signing.signableModules().singleOrNull(), ModulesTab.Build)
     }
 
     fun openModuleConfig(module: String?, tab: ModulesTab) {
@@ -1290,6 +1297,16 @@ class CodeAssistAppState(
         homeTab = HomeTab.Challenges
     }
 
+    /** Preview Match: a live round against another player, opened from the Challenges tab. */
+    fun openPreviewMatch() {
+        screen = Screen.PreviewMatch
+    }
+
+    fun exitPreviewMatch() {
+        screen = Screen.Projects
+        homeTab = HomeTab.Challenges
+    }
+
     /** Re-reads the Challenges tab, after a sign-in or a pull to refresh. */
     fun refreshChallenges() {
         challengeEpoch++
@@ -1657,6 +1674,7 @@ class CodeAssistAppState(
 
             screen == Screen.ChallengePlayer -> exitChallenge()
             screen == Screen.ChallengeBoard -> exitChallengeBoard()
+            screen == Screen.PreviewMatch -> exitPreviewMatch()
             screen == Screen.Countdown -> exitCountdown()
 
             screen == Screen.CreateProject -> screen = Screen.Projects

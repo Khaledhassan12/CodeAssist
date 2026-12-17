@@ -1188,7 +1188,9 @@ ui.editorPainter(
 ```
 
 `BelowText` sits under the text and under the selection, which is where a fill belongs; `AboveText` sits over
-every decoration and under the caret. The geometry arrives as functions (`lineTop`, `xOf`, `isHidden`) rather
+every decoration and under the caret. `Overlay` (SPI 3.14.0, CodeAssist 3.56.0) is drawn last, over the gutter and over the sticky headers
+pinned at the top of the editor, and is not clipped to the text area: it is for chrome pinned to the viewport,
+such as a minimap, which an `AboveText` painter loses the top of whenever a sticky header shows. The geometry arrives as functions (`lineTop`, `xOf`, `isHidden`) rather
 than as numbers, because `line * lineHeight` is wrong the moment a line wraps or a fold closes and both are
 normal. An offset the layout refuses answers `textLeft` instead of throwing.
 
@@ -1792,7 +1794,7 @@ back through its codec.
 of `UI_ACTION_EP` / `ACTION_GROUP_EP`. It resolves a place into an ordered, visibility-filtered list
 (`actionsFor`), expands groups into a menu tree with separators collapsed (`menuFor`), and dispatches by id
 (`invoke`). The host exposes it across the boundary as `IdeBackend.actions`
-([`ActionService`](../ide-ui-api/src/commonMain/kotlin/dev/ide/ui/backend/BackendServices.kt)), and the UI
+([`ActionService`](../ide-ui-api/src/commonMain/kotlin/dev/ide/ui/backend/ActionService.kt)), and the UI
 renders `UiActionItem` / `UiMenuGroup` and applies `UiActionEffect`s.
 
 An unknown action id returns a message result rather than throwing, so a stale UI round trip degrades
@@ -3355,6 +3357,35 @@ for.
 
 The design discussion is in [ui-extensibility-and-plugin-api.md](ui-extensibility-and-plugin-api.md), and the
 model as built is summarised in [plugin-system.md](plugin-system.md).
+
+### The same APK on the desktop
+
+The desktop IDE loads the plugin from the APK you already publish; there is no second artifact to build. Put
+the `.apk` in the plugins folder (`~/.codeassist/plugins`, or wherever `-Dcodeassist.plugins.dir` points) and
+restart. The source is
+[`ApkFilePluginSource`](../app/ide-desktop/src/main/kotlin/dev/ide/desktop/plugins/ApkFilePluginSource.kt).
+
+| | On a phone | On the desktop |
+| --- | --- | --- |
+| Found by | the marker activity, through the package manager | being an `.apk` in the plugins folder |
+| Manifest | the resource your `meta-data` points at | the one TOML resource in the APK that parses as a plugin manifest |
+| Signer | the installed package's certificate | the APK's own signature, which must verify |
+| Code | dex, loaded as installed | dex translated to class files on first load, cached per APK file |
+| `nativeLibraryDir` | the unpacked `lib/<abi>` | null |
+
+What that means for your plugin:
+
+- **Nothing Android-only may be on the path to `register` or `contribute`.** A class that extends or touches
+  `android.*` (your marker activity, a service) fails to load on a JVM. That is fine while nothing reaches it;
+  keep such code behind a class the entry points only touch on a device.
+- **Packaged binaries do not come along.** They are built for Android. A plugin whose feature is a toolchain it
+  ships still loads and registers, and has no toolchain to run; check `nativeLibraryDir` for null and say so.
+- **The IDE's classes win**, as on the phone: the SPI, the Kotlin stdlib and Compose resolve to the desktop
+  IDE's copies, so a UI facet draws with Compose for Desktop. An API that exists only in Compose for Android
+  (`LocalContext`, `AndroidView`) is not there.
+- **A file is not trusted by default**, and the user is asked for consent on the Plugins screen exactly as on a
+  phone.
+
 
 ---
 

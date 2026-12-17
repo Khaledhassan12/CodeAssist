@@ -6,7 +6,6 @@ import dev.ide.core.applog.AppLogChannel
 import dev.ide.lang.kotlin.compile.KotlinCompilerBackend
 import dev.ide.lang.kotlin.compile.KotlinPluginLoader
 import dev.ide.platform.ServiceKey
-import dev.ide.preview.impl.CustomViewRuntime
 import dev.ide.preview.impl.RealViewRuntime
 
 /**
@@ -29,7 +28,6 @@ import dev.ide.preview.impl.RealViewRuntime
 internal val PROGRAM_INTERPRETER = ServiceKey<ProgramInterpreter>("platform.programInterpreter")
 internal val APK_INSTALLER = ServiceKey<ApkInstaller>("platform.apkInstaller")
 internal val APP_LOG_CHANNEL = ServiceKey<AppLogChannel>("platform.appLogChannel")
-internal val CUSTOM_VIEW_RUNTIME = ServiceKey<CustomViewRuntime>("platform.customViewRuntime")
 internal val KOTLIN_PLUGIN_LOADER = ServiceKey<KotlinPluginLoader>("platform.kotlinPluginLoader")
 internal val KOTLIN_COMPILER_BACKEND = ServiceKey<KotlinCompilerBackend>("platform.kotlinCompilerBackend")
 internal val ANDROID_DEVICE_TOOLS = ServiceKey<AndroidDeviceTools>("platform.androidDeviceTools")
@@ -83,6 +81,10 @@ val STORE_MODERATION_SERVICE = ServiceKey<dev.ide.store.StoreModerationService>(
  *  Supabase config and where the judge is deployed. Absent (desktop / tests) resolves to a service that
  *  reports challenges unavailable, and the tab explains itself rather than failing. */
 val DAILY_CHALLENGE_SERVICE = ServiceKey<dev.ide.store.DailyChallengeService>("platform.dailyChallenges")
+
+/** Preview Match: pairing, the round's clock and each side's progress. Registered by the launcher beside the
+ *  daily challenge (same project, same session). Absent resolves to a service that offers no rounds. */
+val PREVIEW_MATCH_SERVICE = ServiceKey<dev.ide.store.PreviewMatchService>("platform.previewMatches")
 
 /** The "Get plugins" page's list of downloadable plugins (the backend's `plugin_catalog`). Absent (tests,
  *  unconfigured builds) leaves the page saying the list is unavailable. */

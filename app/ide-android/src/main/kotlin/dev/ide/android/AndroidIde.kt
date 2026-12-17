@@ -9,9 +9,11 @@ import dev.ide.analytics.DeviceInfo
 import dev.ide.analytics.EventCategory
 import dev.ide.analytics.Events
 import dev.ide.android.fork.ForkedKotlinCompiler
+import dev.ide.android.fork.ProcessIdentity
 import dev.ide.android.plugins.ApkPluginSource
 import dev.ide.android.plugins.PluginPackageWatcher
 import dev.ide.android.preview.SwingAwareProgramInterpreter
+import dev.ide.android.support.tasks.DexConcurrency
 import dev.ide.lang.kotlin.compile.KotlinJvmCompiler
 import dev.ide.build.jvm.run.VmProgramInterpreter
 import dev.ide.analytics.impl.AnalyticsLogSink
@@ -214,6 +216,12 @@ object AndroidIde {
         manager.applicationContainer.registerServiceIfAbsent(DAILY_CHALLENGE_SERVICE) {
             buildDailyChallenges(supabaseAccounts)
         }
+        // Preview Match rounds: the same project and session as the daily challenge.
+        if (BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_KEY.isNotBlank() && supabaseAccounts != null) {
+            manager.applicationContainer.registerServiceIfAbsent(dev.ide.core.PREVIEW_MATCH_SERVICE) {
+                dev.ide.store.impl.SupabasePreviewMatches(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, supabaseAccounts)
+            }
+        }
         // The "Get plugins" page: a public, read-only list, so it needs only the project config.
         if (BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_KEY.isNotBlank()) {
             manager.applicationContainer.registerServiceIfAbsent(dev.ide.core.PLUGIN_DOWNLOAD_SERVICE) {
@@ -393,6 +401,9 @@ object AndroidIde {
         // Classify the device first, in every process that stands up a manager, so caches sized at
         // construction already see the tier.
         AndroidMemory.detect(context)
+        // A build that lands in the IDE's own process shares its heap with the indexes, the editor and the UI,
+        // so in-process dexing there must plan against what is free rather than the whole heap.
+        DexConcurrency.heapSharedWithHost = ProcessIdentity.isMainProcess()
         val home = appHomeDir(context).apply { mkdirs() }
         val androidJar = copyAsset(context, "android.jar", File(home, "android.jar"))
         // The Java 9+ desugar stubs (`java.lang.invoke.StringConcatFactory`/`LambdaMetafactory`): `android.jar`
@@ -465,11 +476,6 @@ object AndroidIde {
         // real IDE's process, and binding it from here would start that process.
         val appLogChannel = if (dev.ide.android.plugins.SandboxProcess.isSandbox(context)) AppLogChannelImpl()
         else AppLogChannelImpl(keepSinkAlive = dev.ide.android.applog.AppLogSinkKeepAlive(context)::set)
-        // The legacy dex-based custom-view seam is gone (it D8-dexed the user's classes onto a DexClassLoader,
-        // which Google Play's Device-and-Network-Abuse "DDL" scorer flags). Custom library AND project views are
-        // now INTERPRETED by the real-view runtime's bytecode VM (see AndroidRealViewRuntime / VmViewFactory), so
-        // this owned-preview seam stays null.
-        val previewRuntime: dev.ide.preview.impl.CustomViewRuntime? = null
         // Loads the BUNDLED KSP processors on ART: D8-dex their jars (shipped in the app) + DexClassLoader. Kotlin
         // compiler plugins never come through here: only the bundled ones run, dexed into the app.
         val kotlinPluginLoader = ArtKotlinPluginLoader(
@@ -611,7 +617,6 @@ object AndroidIde {
             appLogEnabledProvider = appLogEnabledProvider,
             dexPackUrlProvider = dexPackUrlProvider,
             predexedJars = predexedJars,
-            customViewRuntime = previewRuntime,
             realViewRuntime = realViewRuntime,
             kotlinPluginLoader = kotlinPluginLoader,
             kotlinCompiler = kotlinCompiler,

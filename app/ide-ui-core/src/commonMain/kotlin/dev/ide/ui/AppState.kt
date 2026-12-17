@@ -13,6 +13,7 @@ import androidx.compose.ui.text.TextRange
 import dev.ide.ui.backend.IdeBackend
 import dev.ide.ui.backend.NodeKind
 import dev.ide.ui.backend.defaultExpandedTreeIds
+import dev.ide.ui.backend.RunGutter
 import dev.ide.ui.backend.RunStatus
 import dev.ide.ui.backend.RunTaskOption
 import dev.ide.ui.backend.TreeNode
@@ -60,7 +61,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * Top-level screens, ordered by depth so the transition helper can infer direction: a move to a
  * higher-ordinal screen animates "forward" (deeper), a lower one "back".
  */
-enum class Screen { Projects, CreateProject, ImportProject, ExportProject, Editor, Hub, Run, ModuleConfig, SdkManager, KeystoreManager, KeystoreCreate, KeystoreImport, IconManager, AppIconStudio, Settings, CodeStyle, ColorScheme, EditorSymbols, LanguageServers, Plugins, Storage, LearnPath, LessonTrack, LessonPlayer, LearnDiscussion, LearnThread, LearnAsk, LearnSolutions, ChallengePlayer, ChallengeBoard, Countdown, StoreItem, SubmitProject, PublishingGuide, PublisherProfile, You, Moderation, PluginScreen }
+enum class Screen { Projects, CreateProject, ImportProject, ExportProject, Editor, Hub, Run, ModuleConfig, SdkManager, KeystoreManager, KeystoreCreate, KeystoreImport, IconManager, AppIconStudio, Settings, CodeStyle, ColorScheme, EditorSymbols, LanguageServers, Plugins, Storage, LearnPath, LessonTrack, LessonPlayer, LearnDiscussion, LearnThread, LearnAsk, LearnSolutions, ChallengePlayer, ChallengeBoard, PreviewMatch, Countdown, StoreItem, SubmitProject, PublishingGuide, PublisherProfile, You, Moderation, PluginScreen }
 
 /**
  * The home screen's bottom-navigation destinations (the landing surface shown on [Screen.Projects]): the
@@ -663,10 +664,6 @@ class IdeUiState(
      *  drawer's open state, and the back handler). */
     val leftOpen: Boolean get() = selectedLeftPanel != null
 
-    /** Desktop rail: tap an icon to open/switch to it; tap the already-selected one to collapse the side. */
-    fun toggleLeftPanel(id: String) {
-        if (selectedLeftPanel == id) selectedLeftPanel = null else rememberAndSelectLeft(id)
-    }
     /** Open (and switch to) a LEFT panel — the mobile segmented switcher, bottom nav, and breadcrumb use this. */
     fun selectLeftPanel(id: String) = rememberAndSelectLeft(id)
     /** The top-bar sidebar button: reopen the last panel, or collapse if one is already open. */
@@ -911,11 +908,29 @@ class IdeUiState(
         }
     }
 
-    /** Start [task], picked from Run or tapped in the gutter: it becomes [selectedRunTask], and the console opens. */
-    fun startRun(task: RunTaskOption) {
-        selectRunTask(task)
+    /**
+     * What "Current File" ([RunGutter.CURRENT_FILE]) runs now: the focused editor's first run mark (its `main`, or
+     * its test class). Null when no file is focused or it has nothing to run.
+     */
+    fun currentFileRunTask(): RunTaskOption? {
+        val marks = active?.session?.gutterMarks.orEmpty().sortedBy { it.line }
+        return RunGutter.currentFileTask(marks.map { it.actionId })?.let { RunGutter.option(it) }
+    }
+
+    /** The task Run starts now: [selectedRunTask], with "Current File" resolved to the focused file's run. */
+    fun runnableSelectedTask(): RunTaskOption? =
+        selectedRunTask?.let { if (RunGutter.isCurrentFile(it)) currentFileRunTask() else it }
+
+    /**
+     * Start [task], picked from Run or tapped in the gutter: it becomes [selectedRunTask], and the console opens.
+     * "Current File" is selected as itself and starts the focused file's run, or nothing when that file has none.
+     * [fromGutter], a run mark's tap, leaves a selected "Current File" in place: the mark is in the current file.
+     */
+    fun startRun(task: RunTaskOption, fromGutter: Boolean = false) {
+        if (!(fromGutter && RunGutter.isCurrentFile(selectedRunTask))) selectRunTask(task)
+        val run = if (RunGutter.isCurrentFile(task)) currentFileRunTask() ?: return else task
         consoleOpen = true
-        requestRun { backend.build.runTask(task.id) }
+        requestRun { backend.build.runTask(run.id) }
     }
 
     private fun selectedRunTaskPref() = SELECTED_RUN_TASK_PREF_PREFIX + backend.project.rootPath

@@ -384,10 +384,49 @@ class IdeServicesBackend(
      * spends, so a regression in our own code can neither hide behind a fast display nor be invented by a
      * slow one.
      */
-    fun recordFrame(totalMs: Long, cpuMs: Long, missedDeadline: Boolean, cpuOverran: Boolean) {
-        frames.record(dev.ide.analytics.Events.FRAME_PERF, totalMs, over = missedDeadline)
-        frameCpu.record(dev.ide.analytics.Events.FRAME_CPU_PERF, cpuMs, over = cpuOverran)
+    fun recordFrame(
+        totalMs: Long,
+        cpuMs: Long,
+        missedDeadline: Boolean,
+        cpuOverran: Boolean,
+        platformDeadline: Boolean = true,
+        reducedMotion: Boolean = false,
+    ) {
+        val dims = frameDims(platformDeadline, reducedMotion)
+        frames.record(dev.ide.analytics.Events.FRAME_PERF, totalMs, dims, over = missedDeadline)
+        frameCpu.record(dev.ide.analytics.Events.FRAME_CPU_PERF, cpuMs, dims, over = cpuOverran)
     }
+
+    /** Builds started in this IDE process, for `build_nth` on `build_result`. Touched only by its collector. */
+    private var buildsThisSession = 0
+
+    /** Where the frames are being drawn, from the screens the usage counter was told; see [FrameScreen]. */
+    private val frameScreen = dev.ide.core.perf.FrameScreen()
+
+    /**
+     * The dimensions a frame window is split by. `screen` says where slow frames happen. `deadline` says how a miss
+     * was judged: `platform` is the frame's own deadline (API 31+), `vsync` the one-interval fallback older devices
+     * are measured against, which counts far more frames as late than the platform's own jank count does, so the
+     * two must never be pooled. `fx` is whether decorations were held still on this device ([recordFrame]).
+     * Each is constant for long stretches, so they split windows without multiplying events.
+     */
+    private fun frameDims(platformDeadline: Boolean, reducedMotion: Boolean): Map<String, String> {
+        val group = frameScreen.group()
+        lastFrameDims?.let { (key, dims) ->
+            if (key.group == group && key.platform == platformDeadline && key.reduced == reducedMotion) return dims
+        }
+        val dims = buildMap {
+            group?.let { put("screen", it) }
+            put("deadline", if (platformDeadline) "platform" else "vsync")
+            if (reducedMotion) put("fx", "reduced")
+        }
+        lastFrameDims = FrameDimsKey(group, platformDeadline, reducedMotion) to dims
+        return dims
+    }
+
+    /** The last [frameDims] answer: frames arrive dozens a second and the answer changes only on navigation. */
+    @Volatile private var lastFrameDims: Pair<FrameDimsKey, Map<String, String>>? = null
+    private data class FrameDimsKey(val group: String?, val platform: Boolean, val reduced: Boolean)
 
     // ---- critical-error surface (non-fatal dialog, fed by the logging facade) ----
 
@@ -520,6 +559,11 @@ class IdeServicesBackend(
 
     override val challenges: dev.ide.ui.backend.ChallengeService =
         dev.ide.core.backend.ChallengeBackend(this, dailyChallengeService)
+    override val matches: dev.ide.ui.backend.MatchService = dev.ide.core.backend.MatchBackend(
+        manager?.applicationContainer?.getServiceOrNull(PREVIEW_MATCH_SERVICE) ?: dev.ide.store.PreviewMatchService.Unsupported,
+        warm = { learnBackend.warmComposePreview() },
+    )
+
     // Held as the concrete type so the Compose preview host can reach its ide-core-only lesson-lowering methods
     // ([lowerLessonComposePreview]) that return an ide-core type the [LearnService] UI interface can't name.
     private val learnBackend = LearnBackend(
@@ -649,9 +693,19 @@ class IdeServicesBackend(
         // unreported. track() no-ops while consent is absent, so this is harmless when analytics is off.
         analyticsScope.launch {
             var prev = dev.ide.ui.backend.RunStatus.Idle
+            // Where each build's time went, and how many builds this session has run: the first is about twice
+            // as slow as later ones, and the phases say which part of it is.
+            val phases = dev.ide.core.build.BuildPhaseTimer()
             build.buildState.collect { bs ->
+                val running = bs.status == dev.ide.ui.backend.RunStatus.Running
+                if (running && prev != dev.ide.ui.backend.RunStatus.Running) {
+                    phases.reset()
+                    buildsThisSession++
+                }
+                if (running) phases.observe(bs.steps)
                 val terminal = bs.status == dev.ide.ui.backend.RunStatus.Succeeded || bs.status == dev.ide.ui.backend.RunStatus.Failed
                 if (terminal && prev == dev.ide.ui.backend.RunStatus.Running) {
+                    phases.observe(bs.steps)
                     // A reminder to come back is decided from how the last build ended. A build the user stopped
                     // ends as Failed too, and is not a failure to remind anyone of.
                     if (!bs.stopped) runCatching {
@@ -661,11 +715,11 @@ class IdeServicesBackend(
                             succeeded = bs.status == dev.ide.ui.backend.RunStatus.Succeeded,
                         )
                     }
-                    // Attach this build's heap peak (Phase-0 build-isolation instrumentation) when it ran in this
-                    // process: the in-process service measured it. A daemon build's peak is the daemon's, and the
-                    // in-process value would be an earlier build's.
                     val svc = activeServices
-                    val peak = svc?.takeIf { buildRunnerFor(it) === it.buildRunner }?.build?.lastBuildPeak
+                    val inProcess = svc?.let { buildRunnerFor(it) === it.buildRunner } == true
+                    // The runner's own facts: the heap peak in whichever process ran the build, and for the
+                    // `:build` process how it started for this build. Asked off the main thread (an IPC there).
+                    val facts = svc?.let { s -> runCatching { buildRunnerFor(s).buildFacts() }.getOrNull() }.orEmpty()
                     // A build whose process was killed is Failed the moment the death is seen, but the OS's reason
                     // for it (the low-memory killer, a crash) is filed a moment later and lands in the log as a
                     // "Cause:" line. Sent now, that kill would always read as an unexplained death, so wait briefly
@@ -685,18 +739,14 @@ class IdeServicesBackend(
                             "ok" to (bs.status == dev.ide.ui.backend.RunStatus.Succeeded).toString(),
                             "duration_ms" to bs.elapsedMs.toString(),
                             "steps" to bs.steps.size.toString(),
-                            "process" to (if (peak != null || svc?.let { buildRunnerFor(it) === it.buildRunner } == true) "in-process" else "daemon"),
-                        ) + (peak?.let {
-                            mapOf(
-                                "peak_heap_mb" to it.usedMb.toString(),
-                                "min_headroom_mb" to it.headroomMb.toString(),
-                                "heap_max_mb" to it.maxMb.toString(),
-                            )
-                        } ?: emptyMap())
+                            "process" to (if (inProcess) "in-process" else "daemon"),
+                            "build_nth" to (if (buildsThisSession >= 4) "4+" else buildsThisSession.toString()),
+                        ) + facts + phases.props()
                         // On failure, categorize WHY (compile vs resource vs tool vs oom vs no-diagnostic):
                         // the ok=false bit alone can't tell a user's compile error from our pipeline throwing.
                         + (if (bs.status == dev.ide.ui.backend.RunStatus.Failed)
-                            mapOf("failure_kind" to BuildFailureKind.classify(fin.diagnostics, fin.log))
+                            mapOf("failure_kind" to BuildFailureKind.classify(fin.diagnostics, fin.log)) +
+                                (dev.ide.core.build.PreStartFailure.reason(fin.steps, fin.log)?.let { mapOf("prestart" to it) } ?: emptyMap())
                           else emptyMap())
                         + dev.ide.core.build.R8BuildFacts.props(fin.log),
                     )
@@ -843,6 +893,7 @@ class IdeServicesBackend(
         if (!granted) {
             usage.clear()
             trail.clear()
+            frameScreen.clear()
             onTrailChanged?.invoke(null)
         }
     }
@@ -867,6 +918,7 @@ class IdeServicesBackend(
         if (consentCoversUsage()) {
             usage.count(feature)
             trail.note(feature)
+            frameScreen.note(feature)
             onTrailChanged?.invoke(trail.render())
         }
     }

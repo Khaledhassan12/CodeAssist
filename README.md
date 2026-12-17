@@ -115,8 +115,7 @@ baselines by the `regressionTest` tasks. The numbers below are regenerated on ea
 <!-- AUTOGEN:benchmarks:START -->
 | Area | Metric | Result |
 |---|---|---|
-| Java completion **quality** | recall / top-1 / MRR | **100%** / 75% / 0.88 |
-| Java completion **latency** (per keystroke) | member access / type ref | **4.3 ms** / 2.8 ms |
+| Java completion **quality** | recall / top-1 / MRR | **100%** / 81% / 0.84 |
 | Symbol **index** quality | recall / top-1 / MRR | **100%** / 90% / 0.95 |
 | Symbol **index** query | prefix / fuzzy | ~4.4 µs / ~56 ns |
 <!-- AUTOGEN:benchmarks:END -->
@@ -126,7 +125,7 @@ first, and MRR the average of 1/rank. Latency is measured on the maintainer's ma
 rough figure.
 
 <!-- AUTOGEN:tests:START -->
-**2660** tests passing across **446** suites · 0 failing · 8 skipped (framework / `CI_CORE_ONLY`).
+**2554** tests passing across **416** suites · 0 failing · 8 skipped (framework / `CI_CORE_ONLY`).
 <!-- AUTOGEN:tests:END -->
 
 ## Contributing

@@ -458,6 +458,8 @@ private fun AppRoute(
             onBack = app::exitChallengeBoard,
         )
 
+        Screen.PreviewMatch -> PreviewMatchRoute(app, state.composePreviewHost, fileActions)
+
         Screen.PublisherProfile -> PublisherProfileScreen(
             backend = backend,
             handle = ((page as? String) ?: app.publisherHandle).orEmpty(),
@@ -568,7 +570,7 @@ private fun AppRoute(
             onOpenIconManager = { app.openIconManager(Screen.Editor) },
             onNewImageAsset = { resDir -> app.openIconManager(Screen.Editor, resDir) },
             onOpenDependencies = { module -> app.openModuleConfig(module, ModulesTab.Dependencies) },
-            onOpenModuleConfig = { module -> app.openModuleConfig(module, ModulesTab.Settings) },
+            onOpenModuleConfig = { module -> app.openModuleConfig(module, ModulesTab.App) },
             onCloseProject = { if (app.lessonInEditor) app.exitLessonEditor() else app.navigateTo(Screen.Projects) },
             closeProjectConfirm = app.confirmCloseProject,
             // Leaving a lesson's workspace needs no confirmation: its work is saved and it reopens with the lesson.
@@ -816,7 +818,7 @@ private fun AppRoute(
                 {
                     state.consoleOpen = true
                     state.requestRun {
-                        val selected = state.selectedRunTask
+                        val selected = state.runnableSelectedTask()
                         if (selected != null) state.backend.build.runTask(selected.id) else state.backend.build.runBuild()
                     }
                     app.navigateTo(Screen.Editor)
@@ -876,7 +878,7 @@ private fun rememberAiTab(app: CodeAssistAppState, state: IdeUiState, fileAction
                 {
                     state.consoleOpen = true
                     state.requestRun {
-                        val selected = state.selectedRunTask
+                        val selected = state.runnableSelectedTask()
                         if (selected != null) state.backend.build.runTask(selected.id) else state.backend.build.runBuild()
                     }
                     app.enterEditor()
@@ -971,7 +973,16 @@ private fun ProjectPickerRoute(
     val updates by produceState(emptyList<dev.ide.ui.backend.UiStoreUpdate>(), projects) {
         value = runCatching { backend.store.availableUpdates() }.getOrDefault(emptyList())
     }
-    val seasonal: (@Composable (Modifier) -> Unit)? = if (winterMode != null || countdownShown) {
+    // The new game mode's introduction, until it is waved away. Only where there is a match backend.
+    var matchIntroDismissed by remember(app) {
+        mutableStateOf(backend.settings.preference(MATCH_INTRO_DISMISSED_PREF)?.toBooleanStrictOrNull() == true)
+    }
+    val matchIntroShown = !matchIntroDismissed && backend.matches.matchesAvailable()
+    fun dismissMatchIntro() {
+        matchIntroDismissed = true
+        backend.settings.setPreference(MATCH_INTRO_DISMISSED_PREF, "true")
+    }
+    val seasonal: (@Composable (Modifier) -> Unit)? = if (winterMode != null || countdownShown || matchIntroShown) {
         { cardModifier ->
             Column(cardModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 winterMode?.let { mode ->
@@ -979,6 +990,14 @@ private fun ProjectPickerRoute(
                         mode = mode,
                         onPrimary = if (mode == SeasonalCardMode.Offer) winter::dressUp else winter::putBack,
                         onSecondary = if (mode == SeasonalCardMode.Applied) winter::putBack else winter::dismiss,
+                    )
+                }
+                if (matchIntroShown) {
+                    dev.ide.ui.screens.PreviewMatchHomeCard(
+                        // Playing does not put the card away: it is the way in from Home, and stays until
+                        // "Not now" says otherwise.
+                        onPlay = app::openPreviewMatch,
+                        onDismiss = ::dismissMatchIntro,
                     )
                 }
                 if (countdownShown) {
@@ -1277,6 +1296,31 @@ private fun StoreRoute(app: CodeAssistAppState, fileActions: FileActions) {
     }
 }
 
+/** Set once the Home card introducing Preview Match has been used or dismissed. */
+private const val MATCH_INTRO_DISMISSED_PREF = "match.intro.dismissed"
+
+/** Preview Match, with the store's sign-in sheet: a round is between accounts, the same ones that publish. */
+@Composable
+private fun PreviewMatchRoute(app: CodeAssistAppState, host: dev.ide.ui.ComposePreviewHost?, fileActions: FileActions) {
+    var signInVisible by remember { mutableStateOf(false) }
+    val signedIn = app.backend.store.authState().collectAsState().value.signedIn
+    dev.ide.ui.screens.PreviewMatchScreen(
+        backend = app.backend,
+        host = host,
+        signedIn = signedIn,
+        onSignIn = { signInVisible = true },
+        onExit = app::exitPreviewMatch,
+    )
+    if (signInVisible) {
+        StoreSignInSheet(
+            backend = app.backend,
+            onDismiss = { signInVisible = false },
+            onSubmitProject = null,
+            onOpenUrl = if (fileActions.canOpenUrl) ({ url: String -> fileActions.openUrl(url) }) else null,
+        )
+    }
+}
+
 /**
  * The Challenges tab.
  *
@@ -1295,6 +1339,7 @@ private fun ChallengeRoute(app: CodeAssistAppState, fileActions: FileActions) {
         onSignIn = { signInVisible = true },
         onOpenBoard = { app.openChallengeBoard() },
         onOpenArchive = { date -> app.openChallenge(date) },
+        onOpenMatch = if (app.backend.matches.matchesAvailable()) ({ app.openPreviewMatch() }) else null,
     )
     if (signInVisible) {
         StoreSignInSheet(

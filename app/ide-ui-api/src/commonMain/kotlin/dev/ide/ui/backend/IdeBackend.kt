@@ -62,6 +62,9 @@ interface IdeBackend {
     /** Daily coding challenges. Unsupported when no challenge backend is configured. */
     val challenges: ChallengeService get() = ChallengeService.Unsupported
 
+    /** Preview Match: live rounds against another player. Unsupported when no match backend is configured. */
+    val matches: MatchService get() = MatchService.Unsupported
+
     /** The SDK manager (Android SDK + JDK sources/docs). */
     val sdk: SdkService
 
@@ -1480,14 +1483,6 @@ data class UiKeystoreCert(
     val validUntilEpochMs: Long,
     val sha1: String,
     val sha256: String,
-)
-
-/** The result of opening a keystore file: its aliases + certs when valid, or the error (e.g. wrong password). */
-data class UiKeystoreValidation(
-    val valid: Boolean,
-    val aliases: List<String>,
-    val certs: List<UiKeystoreCert>,
-    val error: String?,
 )
 
 /**

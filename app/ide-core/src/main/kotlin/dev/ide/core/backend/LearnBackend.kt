@@ -605,7 +605,7 @@ internal class LearnBackend(
         if (services in coroutinesEnsured) return
         val ok = runCatching { services.dependencies.addDependency("app", COROUTINES_COORD, "implementation") }
             .map { it.success || "already a dependency" in it.message }.getOrDefault(false)
-        if (ok) coroutinesEnsured.add(services)
+        if (ok && librariesOnDisk(services)) coroutinesEnsured.add(services)
     }
 
     /** Resolve + attach the `androidx.compose.*` AARs to the Compose scratch (ONCE per session; the resolver
@@ -626,6 +626,13 @@ internal class LearnBackend(
                 // Cancellation (the lesson left mid-download, or prepare's cap) is not a failed download: recording
                 // it would show "couldn't download" and hold off the retry the next visit needs.
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; dev.ide.ui.backend.UiAddResult(false, reason(it)) }
+                // "Already present" only says the scratch declares them. Their files can be gone all the same
+                // (the downloaded-libraries cache was cleared, or lost): every `Text` and `Column` is then an
+                // unresolved call in every lesson, for good, because nothing else looks. So look, and fetch again.
+                .let { added ->
+                    if (!added.success || librariesOnDisk(services)) added
+                    else dev.ide.ui.backend.UiAddResult(false, "the downloaded libraries are missing and could not be fetched again. Check your connection.")
+                }
             perf.info("attach Compose libraries: ${ms(System.nanoTime() - start)}, " + if (r.success) "ok" else "failed")
             if (r.success) {
                 composeEnsured.add(services)
@@ -635,6 +642,20 @@ internal class LearnBackend(
                 composeFailures[services] = r.message to System.currentTimeMillis()
             }
         }
+    }
+
+    /**
+     * Whether every library the scratch [services] lists is really on disk, after fetching again what is not.
+     *
+     * A scratch is a hidden project: no editor ever opens it, so the reconcile that heals an ordinary project's
+     * missing downloads on open never runs for it. This is that heal, asked for by the one caller a scratch has.
+     */
+    private suspend fun librariesOnDisk(services: IdeServices): Boolean {
+        if (!services.dependencies.hasMissingLibraryFiles()) return true
+        perf.info("scratch libraries are declared but missing on disk: resolving them again")
+        runCatching { services.dependencies.retryDependencyResolution() }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        return !services.dependencies.hasMissingLibraryFiles()
     }
 
     /** True while [services]' last Compose attach failed less than [COMPOSE_RETRY_MS] ago: every preview poll
@@ -680,6 +701,26 @@ internal class LearnBackend(
         }
     }
 
+    /**
+     * Get the Compose preview ready ahead of use (a Preview Match lobby calls this before it offers a round):
+     * open the scratch and attach its libraries ([prepare]), wait until library composables resolve
+     * ([composeReady]), then lower one small screen so the resolver, the index and the lowering are warm. True
+     * when that screen lowered, which is the same thing a round's first render needs.
+     *
+     * Bounded by [COMPOSE_WARM_WAIT_MS]: offline on first use the libraries never arrive, and the caller gets
+     * false rather than a lobby that spins forever.
+     */
+    suspend fun warmComposePreview(): Boolean {
+        if (ctx.manager == null) return false
+        prepare("kotlin-compose")
+        val ready = withTimeoutOrNull(COMPOSE_WARM_WAIT_MS) {
+            while (!composeReady()) kotlinx.coroutines.delay(400)
+            true
+        } ?: false
+        if (!ready) return false
+        return lowerCompose(WARM_SNIPPET) != null
+    }
+
     /** Whether the Compose scratch can resolve library composables yet: the one-time `androidx.compose.*`
      *  download + attach may still be in flight on first run, during which `Text`/`Column`/`remember` resolve
      *  to 0 candidates. The preview host polls this to show a "Preparing" state and retry instead of latching
@@ -700,6 +741,9 @@ internal class LearnBackend(
                     composeStuckSince.remove(services)
                     return@runCatching true
                 }
+                // Libraries that went missing after this session attached them (the cache cleared while the app
+                // was open): forget the attach, so the next look fetches them again instead of trusting it.
+                if (services in composeEnsured && services.dependencies.hasMissingLibraryFiles()) composeEnsured.remove(services)
                 val settled = !services.indexStatus.value.building &&
                     (services in composeEnsured || services in composeFailures)
                 if (!settled) {
@@ -963,7 +1007,7 @@ internal class LearnBackend(
     private fun pref(key: String): String? = ctx.manager?.preference(key)
     private fun setPref(key: String, value: String) { ctx.manager?.setPreference(key, value) }
 
-    private companion object {
+    internal companion object {
         const val KEY_RESUME_LESSON = "learn.resume.lesson"
         const val KEY_RESUME_STEP = "learn.resume.step"
 
@@ -1009,6 +1053,31 @@ internal class LearnBackend(
          *  ([dev.ide.android.support.AndroidFeatureDependencies.COMPOSE]); rendering dispatches against the
          *  device's bundled Compose. Attaches only because the scratch is an ANDROID module (`android-library`);
          *  `activity-compose` is omitted — a preview never needs an Activity. */
+        /** How long [warmComposePreview] waits for the libraries before it gives up. */
+        const val COMPOSE_WARM_WAIT_MS = 120_000L
+
+        /** What [warmComposePreview] lowers: the layout, text and button calls nearly every round's screen makes. */
+        val WARM_SNIPPET = """
+            import androidx.compose.foundation.layout.Column
+            import androidx.compose.foundation.layout.Row
+            import androidx.compose.foundation.layout.padding
+            import androidx.compose.material3.Button
+            import androidx.compose.material3.Text
+            import androidx.compose.runtime.Composable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.tooling.preview.Preview
+            import androidx.compose.ui.unit.dp
+
+            @Preview
+            @Composable
+            fun WarmUp() {
+                Column(Modifier.padding(16.dp)) {
+                    Row { Text("Ready") }
+                    Button(onClick = {}) { Text("Go") }
+                }
+            }
+        """.trimIndent()
+
         val COMPOSE_COORDS = listOf(
             "androidx.compose.runtime:runtime:1.11.2",
             "androidx.compose.ui:ui:1.11.2",
