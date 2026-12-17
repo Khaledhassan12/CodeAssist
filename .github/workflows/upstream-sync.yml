@@ -21,6 +21,7 @@ jobs:
         run: |
           set -e
           BRANCH=$(git symbolic-ref --short HEAD)
+          PRE_MERGE=$(git rev-parse HEAD)
           git remote add upstream "$UPSTREAM_URL"
           git fetch upstream "$UPSTREAM_BRANCH"
           UP="upstream/$UPSTREAM_BRANCH"
@@ -45,7 +46,7 @@ jobs:
           MERGE_RC=$?
           set -e
           for f in $(git ls-files -u | awk '{print $4}' | sort -u); do
-            if grep -qxF "$f" /tmp/both.txt; then
+            if grep -qxF "$f" /tmp/both.txt || [[ "$f" == .github/workflows/* ]]; then
               git checkout --ours -- "$f" 2>/dev/null || git rm -qf -- "$f"
               git add -- "$f" 2>/dev/null || true
             else
@@ -57,6 +58,9 @@ jobs:
           while IFS= read -r f; do
             git checkout HEAD -- "$f" 2>/dev/null || git rm -qf --ignore-unmatch -- "$f"
           done < /tmp/both.txt
+          git rm -r -f --quiet .github/workflows 2>/dev/null || true
+          rm -rf .github/workflows
+          git checkout "$PRE_MERGE" -- .github/workflows 2>/dev/null || true
           if git diff --cached --quiet && git diff --quiet && [ "$MERGE_RC" -eq 0 ]; then
             git merge --abort 2>/dev/null || true
             echo "Merge produced no changes."
