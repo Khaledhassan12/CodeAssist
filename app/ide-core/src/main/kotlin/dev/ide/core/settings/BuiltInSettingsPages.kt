@@ -58,6 +58,14 @@ object BuiltInSettingsPages {
     /** Toggle key on the [BUILD_RUNTIME] page: route builds/runs through the isolated `:build` process. */
     const val SEPARATE_PROCESS = "separateProcess"
 
+    /**
+     * Choice key on the [BUILD_RUNTIME] page: what installs an android Run. [INSTALL_WITH_SYSTEM] is Android's
+     * package installer; any other value is the component name of an app found through
+     * [dev.ide.core.EXTERNAL_INSTALLERS]. Listed only while one is installed.
+     */
+    const val INSTALL_WITH = "installWith"
+    const val INSTALL_WITH_SYSTEM = "system"
+
     /** Toggle key on the [BUILD_RUNTIME] page: weave the IDE log bridge into DEBUG builds so a running app
      *  forwards its logs to the Logcat tab. Read per build (device only); default on. */
     const val INJECT_APP_LOG = "injectAppLog"
@@ -295,10 +303,14 @@ object BuiltInSettingsPages {
             ),
             SettingControl.Toggle("fontLigatures", "Font ligatures", "Render programming ligatures (-> != >= …) when the code font has them", default = d.fontLigatures),
             SettingControl.Toggle("inlayHints", "Inlay hints", "Inferred types and parameter-name hints, shown inline", default = d.inlayHints),
+            SettingControl.Toggle("usageCounts", "Usage counts", "Show how many times each class and function is used, at the end of its line", default = d.usageCounts),
             SettingControl.Toggle("semanticHighlighting", "Semantic highlighting", "Type-aware coloring layered over the lexer", default = d.semanticHighlighting),
             SettingControl.Toggle("codeFolding", "Code folding", "Fold imports, bodies, and block comments", default = d.codeFolding),
+            SettingControl.Toggle("renderedDocComments", "Rendered doc comments", "Show each multi-line doc comment as one line with its first sentence; tap it to open the comment", default = d.renderedDocComments),
             SettingControl.Toggle("wordWrap", "Word wrap", "Soft-wrap long lines at the viewport edge instead of scrolling horizontally", default = d.wordWrap),
             SettingControl.Toggle("wrapIndent", "Indent wrapped lines", "Align a wrapped line's continuation rows to its indentation (when word wrap is on)", default = d.wrapIndent),
+            SettingControl.Toggle("methodSeparators", "Method separators", "Draw a thin line above each function and constructor", default = d.methodSeparators),
+            SettingControl.Toggle("importOnPaste", "Add imports on paste", "After pasting code, import the names it uses that have exactly one match", default = d.importOnPaste),
             SettingControl.Toggle("horizontalScrollbar", "Horizontal scrollbar", "Show a draggable bar along the bottom edge while a line runs past the view (word wrap leaves nothing to scroll)", default = d.horizontalScrollbar),
             SettingControl.Toggle("scrollGutter", "Scroll line numbers with the code", "Let the line number bar slide off screen when you scroll sideways, instead of staying pinned at the left edge", default = d.scrollGutter),
             SettingControl.Toggle("inlineBlame", "Who changed this line", "In a Git project, show who last changed the caret's line, when, and why, faded after its end", default = d.inlineBlame),

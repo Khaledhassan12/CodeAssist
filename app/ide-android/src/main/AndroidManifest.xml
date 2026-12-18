@@ -22,6 +22,11 @@
         <intent>
             <action android:name="dev.ide.codeassist.action.PLUGIN" />
         </intent>
+        <!-- Apps that install a Run's APK themselves (docs/external-installer.md), offered under Install with. -->
+        <intent>
+            <action android:name="dev.ide.codeassist.action.RUN_APK" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
     </queries>
 
     <!-- The android "Run" builds a debug APK and installs it via PackageInstaller; the OS shows its own
@@ -162,6 +167,17 @@
 
                 <data
                         android:host="store"
+                        android:scheme="codeassist" />
+            </intent-filter>
+            <!-- `codeassist://match/{code}`: a Preview Match invite. Opens the game and joins the friendly
+                 round of whoever is hosting that code (dev.ide.store.MatchLink). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                        android:host="match"
                         android:scheme="codeassist" />
             </intent-filter>
             <!-- `codeassist://agent`: the "Back to CodeAssist" button on the page the browser shows after

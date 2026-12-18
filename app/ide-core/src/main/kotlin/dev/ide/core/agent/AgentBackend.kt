@@ -687,6 +687,54 @@ internal class AgentBackend(private val ctx: BackendContext) : AgentService {
      */
     private val keyPools = ConcurrentHashMap<String, ApiKeyPool>()
 
+    /**
+     * One answer from the model the user has set up, with no tools, no session and nothing added to the chat:
+     * [system] and one [prompt] in, the answer's text out. For features that want a model's help without the
+     * agent (a Preview Match round in the AI league). It spends the same key, or the same free-tier credits, as a
+     * message to the agent would. Fails, with a message fit to show, when no provider is set up.
+     */
+    suspend fun oneShot(system: String, prompt: String, maxTokens: Int = ONE_SHOT_MAX_TOKENS): Result<String> {
+        val cfg = resolveConfig()
+        val provider = registry.provider(cfg.clientProviderId)
+            ?: return Result.failure(IllegalStateException("Unknown AI provider '${cfg.selectedId}'."))
+        if (!cfg.ready) {
+            return Result.failure(
+                IllegalStateException(
+                    when (cfg.selectedId) {
+                        GATEWAY -> "Add the gateway's base URL in the AI tab first."
+                        FREE_AI -> "Sign in to use CodeAssist Free AI, or add an API key in the AI tab."
+                        else -> "Add an API key in the AI tab first."
+                    },
+                ),
+            )
+        }
+        val model = cfg.model.ifBlank { provider.defaultModel }
+        val client = KeyFailoverClient(keyPoolFor(cfg, model)) { key ->
+            provider.client(ProviderConfig(key, cfg.baseUrl, cfg.caCertificatePem))
+        }
+        val request = dev.ide.agent.LlmRequest(
+            model = model, system = system, messages = listOf(dev.ide.agent.LlmMessage.user(prompt)),
+            maxTokens = maxTokens, thinking = false,
+        )
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val text = StringBuilder()
+            var failure: String? = null
+            runCatching {
+                client.chat(request).collect { event ->
+                    when (event) {
+                        is dev.ide.agent.LlmStreamEvent.TextDelta -> text.append(event.text)
+                        is dev.ide.agent.LlmStreamEvent.Failed -> failure = event.message
+                        else -> Unit
+                    }
+                }
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else failure = it.message ?: it.toString() }
+            when {
+                text.isNotBlank() -> Result.success(text.toString())
+                else -> Result.failure(IllegalStateException(failure ?: "The model returned nothing."))
+            }
+        }
+    }
+
     private fun keyPoolFor(cfg: ResolvedConfig, model: String): ApiKeyPool =
         keyPools.getOrPut("${cfg.selectedId}|$model|${cfg.keys.hashCode()}") { ApiKeyPool(cfg.keys) }
 
@@ -1071,7 +1119,11 @@ internal class AgentBackend(private val ctx: BackendContext) : AgentService {
             // The free tier's proxy sees the whole request before Anthropic trims anything, so the conversation is
             // trimmed here too, and summarized once trimming is not enough.
             compactor = when {
-                cfg.selectedId == FREE_AI -> HistoryCompactor(triggerChars = FREE_AI_TRIM_CHARS, targetChars = FREE_AI_TRIM_CHARS / 2)
+                cfg.selectedId == FREE_AI -> HistoryCompactor(
+                    triggerChars = FREE_AI_TRIM_CHARS,
+                    targetChars = FREE_AI_TRIM_CHARS / 2,
+                    maxImageBytes = FREE_AI_IMAGE_BYTES,
+                )
                 provider.managesContext -> HistoryCompactor.serverManaged()
                 else -> HistoryCompactor()
             },
@@ -1725,6 +1777,12 @@ internal class AgentBackend(private val ctx: BackendContext) : AgentService {
         /** Free tier: old tool results are trimmed once the conversation passes this many characters (~50K tokens). */
         private const val FREE_AI_TRIM_CHARS = 200_000
         /**
+         * Free tier: the base64 the conversation's images may take before the oldest are dropped. The proxy takes
+         * 12 MB a request, and a picture the agent views can be up to about 5 MB of base64, so a few large
+         * drawables would otherwise have every request refused, a /compact included.
+         */
+        private const val FREE_AI_IMAGE_BYTES = 6_000_000
+        /**
          * Free tier: the next prompt is expected past this many tokens, it is summarized and carries on. Well under the
          * proxy's own clearing (90K), which re-writes the cache on every step once it starts, and under the 100K line
          * past which Haiku 5.5 bills 5x. A step rarely adds more than 20K.
@@ -1769,5 +1827,8 @@ internal class AgentBackend(private val ctx: BackendContext) : AgentService {
         const val DEFAULT_MAX_ITERATIONS = 24
         /** Per-response output-token cap; the "settings.ai.maxTokens" pref overrides it. */
         const val DEFAULT_MAX_TOKENS = 8192
+
+        /** Room for one whole small file, which is all a one-shot answer is. */
+        const val ONE_SHOT_MAX_TOKENS = 4096
     }
 }
