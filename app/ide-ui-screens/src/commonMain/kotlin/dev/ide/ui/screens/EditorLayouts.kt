@@ -2,6 +2,8 @@ package dev.ide.ui.screens
 
 import dev.ide.ui.LocalBackendText
 import dev.ide.ui.platform.rememberWindowFold
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.geometry.Rect
@@ -843,6 +845,28 @@ internal fun CompactLayout(
     // One-shot swipe-affordance hint: the first build activity that happens with the dock collapsed peeks
     // the bar up and back so the drag is discoverable; persisted so it never repeats.
     var dockHint by remember { mutableStateOf(false) }
+    // The console and the keyboard share the bottom of the screen, and only one of them fits. Whether the
+    // keyboard is up for the console itself (its Log and Logcat search fields) decides which one gives way.
+    var consoleFocused by remember { mutableStateOf(false) }
+    val softKeyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(keyboardOpen) {
+        // Typing in the editor, or in any field outside the console, collapses an open console: half open it
+        // covers the lines being typed, and above the keyboard it would be left a sliver.
+        if (keyboardOpen && state.consoleOpen && !consoleFocused) state.consoleOpen = false
+    }
+    LaunchedEffect(state.consoleOpen) {
+        // Opening the console while typing (the top bar's toggle, a Run that opens it) puts the keyboard away,
+        // so the console gets the screen it was opened for.
+        if (state.consoleOpen && keyboardOpen && !consoleFocused) softKeyboard?.hide()
+    }
+    // Opening or switching to another file is a move back to the code: an open console, which covers most of it
+    // on a phone, gives way. (Opening a problem's file from the console already closes it.)
+    val activePath = state.active?.path
+    var shownPath by remember { mutableStateOf(activePath) }
+    LaunchedEffect(activePath) {
+        if (activePath != null && activePath != shownPath && shownPath != null && state.consoleOpen) state.consoleOpen = false
+        shownPath = activePath
+    }
     LaunchedEffect(buildState.status) {
         if (isMobilePlatform && buildState.status != RunStatus.Idle && !state.consoleOpen &&
             state.backend.settings.preference(DOCK_HINT_PREF) != "true"
@@ -963,7 +987,8 @@ internal fun CompactLayout(
                                 canRun = state.backend.build.supported(),
                         onStop = { state.backend.build.stopBuild() },
                         onCollapse = { state.consoleOpen = false },
-                        modifier = Modifier.fillMaxWidth().weight(1f).padding(14.dp),
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(14.dp)
+                            .onFocusChanged { consoleFocused = it.hasFocus },
                         // On phone the console covers the editor; jump to the file and collapse the dock.
                         onOpenDiagnostic = { d -> d.file?.let { state.openAtLine(it, d.line, d.column); state.consoleOpen = false } },
                         backend = state.backend,

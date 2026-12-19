@@ -2,6 +2,7 @@ package dev.ide.ui.components
 
 import dev.ide.ui.LocalBackendText
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.key
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.ide.ui.LtrContent
@@ -778,8 +779,8 @@ private fun ProblemsTab(diagnostics: List<BuildDiagnosticUi>, onOpen: (BuildDiag
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 for ((file, items) in groups) {
-                    if (file.isNotEmpty()) item { SelectionContainer { ProblemFileHeader(file, items.size) } }
-                    items(items) { d -> SelectionContainer { ProblemRow(d, indented = file.isNotEmpty(), onOpen) } }
+                    if (file.isNotEmpty()) item { key(file, items.size) { SelectionContainer { ProblemFileHeader(file, items.size) } } }
+                    items(items) { d -> key(d) { SelectionContainer { ProblemRow(d, indented = file.isNotEmpty(), onOpen) } } }
                 }
             }
         }
@@ -989,9 +990,11 @@ private fun LogTab(log: List<BuildLogLine>, running: Boolean) {
             if (v == null) {
                 // The first pass over the log is still running.
             } else if (!v.anyShown) {
+                // A sentence in the UI's language, not log output: UI type, and its own reading side.
                 Text(
                     if (log.isEmpty()) stringResource(Res.string.buildc_empty_log) else stringResource(Res.string.buildc_no_log_match),
-                    color = MaterialTheme.colorScheme.outline, style = Ide.type.codeSmall,
+                    color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             } else if (v.grouped) {
                 LogList(v.items, running) { task -> collapsed[task] = !(collapsed[task] ?: false) }
@@ -1090,7 +1093,10 @@ private fun LogColumn(
     // crash. Whole-log copy is the tab's Copy button.
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         itemsIndexed(items) { _, item ->
-            SelectionContainer {
+            // Keyed by the row's content: a slot reused for another line (the list trimmed, a group toggled) gets a
+            // fresh SelectionContainer. Changing the text under a live selection fails Compose's
+            // "miss-crossed selection" check and crashes mid-drag.
+            key(item) { SelectionContainer {
                 when (item) {
                     is LogDisplay.Header -> LogGroupHeader(
                         item.task,
@@ -1106,7 +1112,7 @@ private fun LogColumn(
                         slotPx
                     )
                 }
-            }
+            } }
         }
     }
 }
@@ -1359,7 +1365,8 @@ private fun LogcatBody(
                 Text(
                     if (appLog.lines.isEmpty()) stringResource(Res.string.buildc_logcat_empty)
                     else stringResource(Res.string.buildc_no_log_match),
-                    color = MaterialTheme.colorScheme.outline, style = Ide.type.codeSmall,
+                    color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             } else {
                 LogcatList(filtered, appLog.connected)
@@ -1396,7 +1403,7 @@ private fun LogcatList(lines: List<AppLogLineUi>, connected: Boolean) {
     // Per-row selection (see LogColumn): auto-tailing disposes selected rows, so an outer SelectionContainer
     // would throw NoSuchElement from a stale selectable id. Whole-log copy is the tab's Copy button.
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().horizontalScroll(hScroll)) {
-        items(lines) { SelectionContainer { LogcatRow(it) } }
+        items(lines) { key(it) { SelectionContainer { LogcatRow(it) } } }
     }
 }
 
@@ -1514,7 +1521,8 @@ private fun StepsTab(steps: List<BuildStepUi>) {
     // Per-row selection (see LogColumn): keeps a scrolled-off selected step from crashing the outer
     // SelectionManager with a stale selectable id. Whole-list copy is the tab's Copy button.
     LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        items(steps) { SelectionContainer { StepRow(it) } }
+        // Keyed by content (see LogColumn): a running step's status changes while it may be selected.
+        items(steps) { key(it) { SelectionContainer { StepRow(it) } } }
     }
 }
 

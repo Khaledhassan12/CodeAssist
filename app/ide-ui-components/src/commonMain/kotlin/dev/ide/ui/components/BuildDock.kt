@@ -1,6 +1,9 @@
 package dev.ide.ui.components
 
 import androidx.compose.ui.layout.layout
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.graphics.drawOutline
 import kotlin.math.roundToInt
@@ -50,6 +53,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -115,12 +119,20 @@ fun BuildDock(
         // Clamp to at least the bar height: a degenerate measure pass (split-screen, a transient zero/short
         // maxHeight) can hand us a maxHeight below the bar, and `Animatable.updateBounds(barPx, fullPx)` below
         // then throws (lowerBound > upperBound). Reported as a top crash in the 3.8.x line.
-        val fullPx = maxOf(barPx, constraints.maxHeight.toFloat())
+        // An unbounded height (a scrolling parent, a transient measure pass) would otherwise make the open dock
+        // Int.MAX_VALUE pixels tall, which no Constraints can hold: the window's height stands in for it.
+        val availablePx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat()
+        else LocalWindowInfo.current.containerSize.height.toFloat()
+        val fullPx = maxOf(barPx, availablePx)
         val halfPx = fullPx * HalfDetentFraction
         val flingPx = with(density) { DockFlingCommit.toPx() }
         val scope = rememberCoroutineScope()
         val height = remember { Animatable(barPx) }
         height.updateBounds(barPx, fullPx)
+
+        // Where the open console was last left, half or full: opening it again (the top-bar toggle, a Run) lands
+        // there rather than always on half, so someone who reads the log full-screen isn't dragging it up each time.
+        var restFull by rememberSaveable { mutableStateOf(false) }
 
         fun dragBy(deltaY: Float) {
             // Finger down (positive delta) shrinks the dock; up grows it.
@@ -141,6 +153,7 @@ fun BuildDock(
                 velocityY > flingPx -> if (height.value > halfPx) halfPx else barPx
                 else -> floatArrayOf(barPx, halfPx, fullPx).minBy { abs(it - height.value) }
             }
+            if (target > barPx + 1f) restFull = target >= fullPx - 1f
             try {
                 height.animateTo(target, tween(Motion.BASE, easing = Motion.quiet), initialVelocity = -velocityY)
             } finally {
@@ -149,11 +162,12 @@ fun BuildDock(
         }
 
         // External toggles (top-bar console button, Run auto-open, back press) animate the same height.
-        // Opening lands on half; a gesture-reached full detent is left where the user put it.
+        // Opening lands on the detent the console was last left at; one already above half stays where it is.
         LaunchedEffect(open, halfPx) {
             val target = when {
                 !open -> barPx
                 height.value > halfPx + 1f -> return@LaunchedEffect
+                restFull -> fullPx
                 else -> halfPx
             }
             if (height.value != target) height.animateTo(target, tween(Motion.BASE, easing = Motion.quiet))
@@ -227,7 +241,8 @@ fun BuildDock(
             Modifier
                 .fillMaxWidth()
                 .layout { measurable, constraints ->
-                    val h = height.value.roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+                    val maxH = if (constraints.hasBoundedHeight) constraints.maxHeight else fullPx.roundToInt()
+                    val h = height.value.roundToInt().coerceIn(constraints.minHeight, maxOf(constraints.minHeight, maxH))
                     val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
                     layout(placeable.width, h) { placeable.place(0, 0) }
                 }

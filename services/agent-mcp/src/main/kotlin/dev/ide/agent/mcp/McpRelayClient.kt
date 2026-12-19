@@ -66,6 +66,17 @@ class McpRelayClient(
      * root as published now (remote config), so a moved relay is followed. Null or blank keeps the one in hand.
      */
     private val resolveBaseUrl: (() -> String?)? = null,
+    /**
+     * Asked when a relayed request arrived through another relay (the one in the address Claude saved), with that
+     * relay's root. True moves this client there once the requests in hand are answered, so the link's calls stop
+     * costing both relays; the caller should also make [resolveBaseUrl] answer the same from then on.
+     */
+    private val acceptVia: (String) -> Boolean = { false },
+    /**
+     * A move [acceptVia] agreed to did not happen: the other relay would not take the app (the link is another
+     * account's there, say). The client is back on [previous], which [resolveBaseUrl] should answer again.
+     */
+    private val moveFailed: (previous: String) -> Unit = {},
 ) : AutoCloseable {
 
     enum class State { CONNECTING, CONNECTED, OFFLINE, SIGNED_OUT, IN_USE, REPLACED, CLOSED, UNAVAILABLE }
@@ -85,6 +96,14 @@ class McpRelayClient(
     @Volatile private var lastPongMs = 0L
     @Volatile private var keepalive: ScheduledFuture<*>? = null
     private var refusedDelayMs = FIRST_REFUSED_RETRY_MS
+    /** A relay to move to once nothing is in flight on the socket in hand (see [acceptVia]). */
+    @Volatile private var moveTo: String? = null
+    /**
+     * While a move is under way: the relay being left, and its socket while that is still open. The move is
+     * complete when the new relay takes the app ([settleMove]); if it will not, the client goes back ([undoMove]).
+     */
+    @Volatile private var leavingBase: String? = null
+    @Volatile private var leaving: WebSocket? = null
     private var refreshed = false
 
     @Volatile var state: State = State.CONNECTING
@@ -153,6 +172,7 @@ class McpRelayClient(
             webSocket.send(HELLO)
             startKeepalive(webSocket)
             publish(State.CONNECTED)
+            settleMove(webSocket)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -177,14 +197,18 @@ class McpRelayClient(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
+            if (leftBehind(webSocket)) return
             if (code == REPLACED_CODE) stop(State.REPLACED) else dropped(webSocket)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (leftBehind(webSocket)) return
             if (code == REPLACED_CODE) stop(State.REPLACED) else dropped(webSocket)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (leftBehind(webSocket)) { response?.close(); return }
+            if (undoMove(webSocket)) { response?.close(); return }
             val code = response?.code
             val retryAfterS = response?.header("retry-after")?.trim()?.toLongOrNull()
             response?.close()
@@ -274,9 +298,81 @@ class McpRelayClient(
         runCatching { onActivity(inFlight.incrementAndGet()) }
         try {
             replay(webSocket, id, method, headers, body)
+            noteVia(headers[VIA_HEADER])
         } finally {
-            runCatching { onActivity(inFlight.decrementAndGet()) }
+            val left = inFlight.decrementAndGet()
+            runCatching { onActivity(left) }
+            if (left == 0) moveTo?.let { move(webSocket, it) }
         }
+    }
+
+    @Synchronized
+    private fun noteVia(via: String?) {
+        val target = via?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return
+        if (target == base || target == moveTo || closed) return
+        if (runCatching { acceptVia(target) }.getOrDefault(false)) moveTo = target
+    }
+
+    /**
+     * Dials [target], keeping [webSocket] until the new relay has taken the app: a relay that will not (the link is
+     * another account's there, or it is out of capacity) leaves the client where it was.
+     */
+    @Synchronized
+    private fun move(webSocket: WebSocket, target: String) {
+        if (moveTo != target || closed || socket !== webSocket) return
+        moveTo = null
+        leavingBase = base
+        leaving = webSocket
+        base = target
+        // No longer the socket in hand: its keep-alive stops, and a call still arriving on it is still answered.
+        socket = null
+        runCatching { scheduler.execute(::connect) }
+    }
+
+    /**
+     * The new relay took the app: the move is done. The socket left behind goes [MOVE_GRACE_MS] later, so a call
+     * already on its way through the other relay, or one the new relay still takes this link for offline (it
+     * remembers that briefly), is still answered.
+     */
+    @Synchronized
+    private fun settleMove(opened: WebSocket) {
+        if (leavingBase == null || socket !== opened) return
+        val old = leaving
+        leavingBase = null
+        leaving = null
+        runCatching { onState(state) } // the public URL changed with it
+        if (old != null) runCatching { scheduler.schedule({ old.close(1000, "moved") }, MOVE_GRACE_MS, TimeUnit.MILLISECONDS) }
+    }
+
+    /** The new relay would not take the app: back to the one it was on, on its socket if that is still open. */
+    @Synchronized
+    private fun undoMove(failed: WebSocket): Boolean {
+        val from = leavingBase ?: return false
+        if (socket !== failed) return false
+        val old = leaving
+        leavingBase = null
+        leaving = null
+        base = from
+        runCatching { moveFailed(from) }
+        if (old != null && !closed) {
+            socket = old
+            lastPongMs = System.currentTimeMillis()
+            startKeepalive(old)
+            publish(State.CONNECTED)
+        } else {
+            socket = null
+            publish(State.OFFLINE)
+            scheduleRetry(delayMs)
+        }
+        return true
+    }
+
+    /** True for the socket a move is leaving: its end changes nothing, the client is on the other one by then. */
+    @Synchronized
+    private fun leftBehind(webSocket: WebSocket): Boolean {
+        if (webSocket !== leaving) return false
+        leaving = null
+        return true
     }
 
     private fun replay(webSocket: WebSocket, id: String, method: String, headers: Map<String, String>, body: String) {
@@ -354,6 +450,10 @@ class McpRelayClient(
         private const val LOCAL_TIMEOUT_S = 110L
         private val REQUEST_HEADERS = setOf("accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id", "mcp-method", "mcp-name")
         private val RESPONSE_HEADERS = listOf("content-type", "mcp-session-id")
+        /** How long the socket left behind by a move keeps answering. */
+        private const val MOVE_GRACE_MS = 60_000L
+        /** Set by the relay on a call another relay passed on: that relay's root (see [acceptVia]). */
+        internal const val VIA_HEADER = "x-relay-via"
 
         /** A new link's secret: 256 random bits, as the relay requires (base64url, 43 characters). */
         fun newSecret(): String {
