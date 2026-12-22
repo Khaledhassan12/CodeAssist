@@ -1,5 +1,7 @@
 package dev.ide.ui
 
+import dev.ide.ui.backend.UiDebugStatus
+import dev.ide.ui.backend.UiBreakpoint
 import dev.ide.ui.backend.UiFeatures
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -325,9 +327,15 @@ class IdeUiState(
     // every refresh on device (FUSE storage) → ANR.
     var tree: TreeNode by mutableStateOf(EMPTY_TREE)
         private set
-    // Monotonic token so a superseded tree build (a newer refresh/mode-flip started) can't clobber the latest;
-    // and whether the real tree has been built at least once (gates the one-time initial load + default seed).
-    private var treeToken = 0
+    // Tree builds run one at a time, and every request made while one runs is covered by a single follow-up
+    // build ([loadTree]). Each file event used to start a full build of its own, so a burst of them (an agent
+    // edit, a checkout, a template scaffold) held several whole trees at once on the IO pool, which ran phones
+    // with a small heap out of memory. Generations count requests; [treeBuilt] is the newest one published.
+    private val treeBuildLock = kotlinx.coroutines.sync.Mutex()
+    private var treeRequested = 0L
+    private var treeBuilt = 0L
+    private var treeBuiltMode: TreeViewMode? = null
+    // Whether the real tree has been built at least once (gates the one-time initial load + default seed).
     private var treeEverLoaded = false
 
     /**
@@ -395,6 +403,8 @@ class IdeUiState(
         launch { reanalyzeWhenInspectionsReturn() }
         launch { reanalyzeOnRequest() }
         launch { syncBookmarks() }
+        launch { syncBreakpoints() }
+        launch { followDebugger() }
     }
 
     // ---- bookmarks ----
@@ -447,6 +457,108 @@ class IdeUiState(
             }
             attached.retainAll(tabs.mapTo(HashSet()) { it.second })
             if (changed) persistBookmarks(key)
+        }
+    }
+
+    // ---- breakpoints and the debugger ----
+
+    /** Breakpoint lines (0-based) per file path, closed files included; kept like [bookmarks], per project. */
+    val breakpoints: SnapshotStateMap<String, Set<Int>> = mutableStateMapOf()
+
+    private fun breakpointsKey(): String? =
+        runCatching { backend.project.rootPath }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?.let { "breakpoints." + it.hashCode().toUInt().toString(16) }
+
+    /** Breakpoints go in Java and Kotlin files, the languages a Debug run runs. */
+    private fun debuggable(path: String) = path.endsWith(".java") || path.endsWith(".kt")
+
+    /** Hand the debugger every breakpoint, as 1-based lines. */
+    private fun pushBreakpoints() {
+        runCatching {
+            backend.debug.setBreakpoints(
+                breakpoints.flatMapTo(HashSet()) { (path, lines) -> lines.map { UiBreakpoint(path, it + 1) } },
+            )
+        }
+    }
+
+    /**
+     * Keep breakpoints, the open tabs and the debugger in step, as [syncBookmarks] does for bookmarks: a tab that
+     * opens gets its file's breakpoints, a change in a tab (a gutter tap, or an edit that moved one) is stored,
+     * persisted and handed to the debugger, which installs it in a running program too.
+     */
+    private suspend fun syncBreakpoints() {
+        if (!runCatching { backend.debug.supported() }.getOrDefault(false)) return
+        val attached = HashSet<EditorSession>()
+        var loadedKey: String? = null
+        snapshotFlow { openFiles.map { Triple(it.path, it.session, it.session.breakpoints) } }.collect { tabs ->
+            val key = breakpointsKey() ?: return@collect
+            if (key != loadedKey) {
+                loadedKey = key
+                breakpoints.clear()
+                attached.clear()
+                runCatching { backend.settings.preference(key) }.getOrNull()?.lineSequence()?.forEach { row ->
+                    val path = row.substringBefore('\t')
+                    val lines = row.substringAfter('\t', "").split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+                    if (path.isNotEmpty() && lines.isNotEmpty()) breakpoints[path] = lines
+                }
+                pushBreakpoints()
+            }
+            var changed = false
+            for ((path, session, lines) in tabs) {
+                if (attached.add(session)) {
+                    session.breakpointsEnabled = debuggable(path)
+                    session.breakpoints = breakpoints[path].orEmpty()
+                } else if (lines != breakpoints[path].orEmpty()) {
+                    if (lines.isEmpty()) breakpoints.remove(path) else breakpoints[path] = lines
+                    changed = true
+                }
+            }
+            attached.retainAll(tabs.mapTo(HashSet()) { it.second })
+            if (changed) {
+                runCatching {
+                    backend.settings.setPreference(key, breakpoints.entries.joinToString("\n") { (p, l) -> p + "\t" + l.sorted().joinToString(",") })
+                }
+                pushBreakpoints()
+            }
+        }
+    }
+
+    /**
+     * Follow the debugger: when the program pauses, open the file of the selected frame at its line, mark that line
+     * in its tab, and open the console, whose Debug tab shows the frames and variables. The mark goes when the
+     * program runs on.
+     */
+    private suspend fun followDebugger() {
+        if (!runCatching { backend.debug.supported() }.getOrDefault(false)) return
+        var shown: Pair<String, Int>? = null
+        var marked: EditorSession? = null
+        var consoleShownThisSession = false
+        backend.debug.state.collect { st ->
+            val frame = if (st.status == UiDebugStatus.Paused) st.frames.getOrNull(st.selectedFrame) else null
+            val target = frame?.path?.let { path -> frame.line?.let { path to it } }
+            if (target == null) {
+                shown = null
+                marked?.executionLine = null
+                marked = null
+            } else if (target != shown) {
+                shown = target
+                val (path, line) = target
+                // The tab is the one this open lands on, whatever spelling of the path it was opened under.
+                openSuspend(path, path.substringAfterLast('/').substringAfterLast('\\'))
+                val session = active?.session
+                if (marked !== session) marked?.executionLine = null
+                marked = session
+                session?.let {
+                    it.executionLine = line - 1
+                    it.setCaret(it.doc.lineStart((line - 1).coerceIn(0, it.doc.lineCount - 1)))
+                }
+            }
+            // The console opens once a session, at its first pause: after that it stays as the user leaves it.
+            when (st.status) {
+                UiDebugStatus.Paused -> if (!consoleShownThisSession) { consoleShownThisSession = true; consoleOpen = true }
+                UiDebugStatus.Ended, UiDebugStatus.Idle -> consoleShownThisSession = false
+                UiDebugStatus.Running -> {}
+            }
         }
     }
 
@@ -940,9 +1052,12 @@ class IdeUiState(
      * Start [task], picked from Run or tapped in the gutter: it becomes [selectedRunTask], and the console opens.
      * "Current File" is selected as itself and starts the focused file's run, or nothing when that file has none.
      * [fromGutter], a run mark's tap, leaves a selected "Current File" in place: the mark is in the current file.
+     * "Clean project" is a one-off and never becomes the Run button's task.
      */
     fun startRun(task: RunTaskOption, fromGutter: Boolean = false) {
-        if (!(fromGutter && RunGutter.isCurrentFile(selectedRunTask))) selectRunTask(task)
+        // A Debug from a run mark is one-off too: kept, the Run button would read the class's name and debug.
+        val oneOff = task.id == RunGutter.CLEAN_PROJECT || (fromGutter && RunGutter.isDebug(task.id))
+        if (!oneOff && !(fromGutter && RunGutter.isCurrentFile(selectedRunTask))) selectRunTask(task)
         val run = if (RunGutter.isCurrentFile(task)) currentFileRunTask() ?: return else task
         consoleOpen = true
         requestRun { backend.build.runTask(run.id) }
@@ -1723,18 +1838,28 @@ class IdeUiState(
     fun refreshTree() { scope.launch { loadTree() } }
 
     /**
-     * Build the current-mode tree **off the main thread** and publish it on the UI thread. A build that a newer
-     * refresh/mode-flip superseded is dropped ([treeToken]). When [seedExpansionIfDefault] and this mode has no
+     * Build the current-mode tree **off the main thread** and publish it on the UI thread. One build runs at a
+     * time ([treeBuildLock]); a request that waited behind a build which started after it returns without
+     * building again, since that build already saw everything the request was about. A build overtaken by a
+     * mode flip is dropped; the flip requested its own. When [seedExpansionIfDefault] and this mode has no
      * persisted expansion, expands the modules/roots once the tree is in place.
      */
     private suspend fun loadTree(seedExpansionIfDefault: Boolean = false) {
-        val mode = treeMode
-        val token = ++treeToken
-        val built = withContext(ioDispatcher) { backend.files.fileTree(mode) }
-        if (token != treeToken || mode != treeMode) return // superseded by a later build
-        tree = built
-        treeEverLoaded = true
-        if (seedExpansionIfDefault && backend.files.expandedTreeState(mode) == null) seedDefaultExpansion()
+        val wanted = ++treeRequested
+        treeBuildLock.withLock {
+            if (treeBuilt >= wanted && treeBuiltMode == treeMode) return@withLock
+            val mode = treeMode
+            val covers = treeRequested
+            val built = withContext(ioDispatcher) { backend.files.fileTree(mode) }
+            if (mode != treeMode) return@withLock
+            tree = built
+            treeBuilt = covers
+            treeBuiltMode = mode
+            treeEverLoaded = true
+        }
+        if (seedExpansionIfDefault && treeBuiltMode == treeMode && backend.files.expandedTreeState(treeMode) == null) {
+            seedDefaultExpansion()
+        }
     }
 
     /** Build the real tree the first time it's needed (project open). No-op once loaded — refreshes go via [refreshTree]. */

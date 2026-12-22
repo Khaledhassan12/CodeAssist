@@ -54,7 +54,20 @@ private const val ADS_STARTUP_DELAY_MS = 5_000L
  */
 open class MainActivity : ComponentActivity() {
 
-    private var session: AndroidIde.Session? = null
+    @Volatile private var session: AndroidIde.Session? = null
+
+    /** This window's frame timing, reported to [session]'s backend. Main thread. */
+    private var frameMetrics: AutoCloseable? = null
+
+    /** Set once [onDestroy] has run: a session finished after that has nobody to close it. */
+    private var destroyed = false
+    private val sessionLock = Any()
+
+    /** Take the engine a bootstrap finished, unless this activity is gone. Called on the bootstrap's thread. */
+    private fun adoptSession(finished: AndroidIde.Session): Boolean = synchronized(sessionLock) {
+        if (!destroyed) session = finished
+        !destroyed
+    }
 
     /** A file handed in by another app ("Open with" / "Share to"), pending import once the engine is up. */
     private val inbound = mutableStateOf<Uri?>(null)
@@ -130,7 +143,13 @@ open class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         MainThreadInterruptGuard.install()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener(::handOverSplash)
+        // Not on Android 13: asking for the splash view makes the platform transfer its surface to the app, and on
+        // 13 that transfer can hide a starting-window leash that is already gone, a NullPointerException inside
+        // ActivityThread on the first draw (every report of it is SDK 33). There the system removes its splash on
+        // our first frame instead, as it does below 12, and [LaunchSplash] starts from its own centred logo.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Build.VERSION.SDK_INT != Build.VERSION_CODES.TIRAMISU) {
+            splashScreen.setOnExitAnimationListener(::handOverSplash)
+        }
         // Compose resources find their Context through a ContentProvider, and providers only start in the app's
         // main process. The plugin sandbox runs this activity in its own process, where every stringResource()
         // threw "Android context is not initialized" on the first frame; hand the context over directly.
@@ -160,15 +179,15 @@ open class MainActivity : ComponentActivity() {
             var backend by remember { mutableStateOf<IdeBackend?>(null) }
             var error by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(Unit) {
-                runCatching { withContext(Dispatchers.IO) { AndroidIde.bootstrap(applicationContext) } }.onSuccess { s ->
-                    session = s; backend = s.backend
+                runCatching { withContext(Dispatchers.IO) { AndroidIde.bootstrap(applicationContext, ::adoptSession) } }.onSuccess { s ->
+                    backend = s.backend
                     // Bring the launcher in line with the saved choice. They only disagree after something
                     // reset one and not the other, such as a backup restored onto a fresh install.
                     // PackageManager binder calls, on every launch with a saved choice: off main.
                     s.backend.settings.preference(BuiltInSettingsPages.APP_ICON_KEY)?.let { icon ->
                         launch(Dispatchers.IO) { runCatching { AppIcons.host?.apply(icon) } }
                     }
-                    AndroidFrameMetrics.register(this@MainActivity, s.backend)
+                    frameMetrics = AndroidFrameMetrics.register(this@MainActivity, s.backend)
                     // A redirect that landed mid-bootstrap now has somewhere to go.
                     deliverAuthRedirect()
                 }.onFailure { e -> error = e.stackTraceToString() }
@@ -629,7 +648,13 @@ open class MainActivity : ComponentActivity() {
         super.onDestroy()
         // Close the *active* engine (a project switch may have swapped it), not just the initial one. Off main:
         // it flushes analytics over the network and closes the project's stores.
-        session?.let(AndroidIde::closeInBackground)
+        val open = synchronized(sessionLock) {
+            destroyed = true
+            session.also { session = null }
+        }
+        frameMetrics?.close()
+        frameMetrics = null
+        open?.let(AndroidIde::closeInBackground)
     }
 
     private fun extractStream(intent: Intent?): Uri? = when (intent?.action) {

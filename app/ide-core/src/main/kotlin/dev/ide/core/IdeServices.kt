@@ -414,6 +414,15 @@ class IdeServices private constructor(
     // absent that (desktop / tests), fall back to the default in-process bytecode interpreter.
     private val programInterpreter: ProgramInterpreter =
         env.container.getServiceOrNull(PROGRAM_INTERPRETER) ?: VmProgramInterpreter()
+
+    /** This project's debug sessions, and the console run that starts one (null where nothing can be debugged). */
+    val debugSessions = dev.ide.core.debug.DebugSessions { modules().flatMap { sourceRoots(it) } }
+    private val debugInterpreter: ProgramInterpreter? =
+        (env.container.getServiceOrNull(DEBUG_LAUNCHER) ?: dev.ide.core.debug.JvmDebugLauncher.forThisJvm())
+            ?.let { dev.ide.core.debug.DebugProgramInterpreter(it, debugSessions) }
+
+    /** Whether a console program can be started under the debugger here. */
+    val canDebug: Boolean get() = debugInterpreter != null
     private val apkInstaller: ApkInstaller? = env.container.getServiceOrNull(APK_INSTALLER)
     private val appLogChannel: AppLogChannel? = env.container.getServiceOrNull(APP_LOG_CHANNEL)
 
@@ -650,6 +659,7 @@ class IdeServices private constructor(
         override fun bootClasspathFor(module: Module) = this@IdeServices.bootClasspathFor(module)
         override val androidTools get() = this@IdeServices.androidTools
         override val programInterpreter get() = this@IdeServices.programInterpreter
+        override val debugInterpreter get() = this@IdeServices.debugInterpreter
         override val apkInstaller get() = this@IdeServices.apkInstaller
         override val appLogChannel get() = this@IdeServices.appLogChannel
         override fun modules() = this@IdeServices.modules()
@@ -1072,8 +1082,10 @@ class IdeServices private constructor(
         // carries its own in-process fallback), else the app-scoped in-process K2 compiler with the host's
         // plugin loader — on device the injected D8/dex one (so a runtime Kotlin compiler plugin loads on
         // ART), else the desktop URLClassLoader default.
+        // The factories registered on the APP container outlive this engine: they capture values, never `this`.
+        val compilerBackend = kotlinCompilerBackend
         store.appContainer.registerServiceIfAbsent(KOTLIN_JVM_COMPILER) {
-            kotlinCompilerBackend ?: KotlinJvmCompiler()
+            compilerBackend ?: KotlinJvmCompiler()
         }
         // Publish this engine's [EngineContext] on its OWN workspace container, so the app-global service
         // factories (registered once on the app registry) resolve the per-project engine through the scope
@@ -1262,12 +1274,9 @@ class IdeServices private constructor(
      *  This engine subscribes [sdkChangeSubscription] so a finished install re-attaches the new sources here. */
     val sdkManager: SdkManagerService
         get() = store.appContainer.let { c ->
-            c.registerServiceIfAbsent(APP_SDK_MANAGER) {
-                SdkManagerService(
-                    store.rootPath,
-                    sharedRoot = sharedCachesRoot
-                )
-            }
+            val root = store.rootPath
+            val shared = sharedCachesRoot
+            c.registerServiceIfAbsent(APP_SDK_MANAGER) { SdkManagerService(root, sharedRoot = shared) }
             c.getService(APP_SDK_MANAGER)
         }
 
@@ -1439,11 +1448,8 @@ class IdeServices private constructor(
      */
     val keystoreRegistry: KeystoreRegistry
         get() = store.appContainer.let { c ->
-            c.registerServiceIfAbsent(APP_KEYSTORE_REGISTRY) {
-                KeystoreRegistry(
-                    (sharedCachesRoot ?: store.rootPath.resolve(".platform")).resolve("keystores")
-                )
-            }
+            val keystores = (sharedCachesRoot ?: store.rootPath.resolve(".platform")).resolve("keystores")
+            c.registerServiceIfAbsent(APP_KEYSTORE_REGISTRY) { KeystoreRegistry(keystores) }
             c.getService(APP_KEYSTORE_REGISTRY)
         }
 
@@ -4379,7 +4385,7 @@ class IdeServices private constructor(
         val kotlin = runCatching { analyzer.convertToKotlin(store.vfs.fileFor(abs), source) }
             .onFailure { navigationLog.warn("Java to Kotlin conversion failed for $abs", it) }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
-        if (runCatching { Files.writeString(destination, kotlin) }.isFailure) return null
+        if (runCatching { Files.write(destination, kotlin.toByteArray()) }.isFailure) return null
         events.fileCreated(destination)
         return destination
     }

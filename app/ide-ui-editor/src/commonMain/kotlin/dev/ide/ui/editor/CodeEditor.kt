@@ -102,6 +102,7 @@ import dev.ide.ui.generated.resources.Res
 import dev.ide.ui.generated.resources.rename_failed
 import dev.ide.ui.generated.resources.edoverlay_rename_invalid
 import dev.ide.ui.platform.isMobilePlatform
+import dev.ide.ui.platform.rememberScreenReaderOn
 import dev.ide.ui.theme.Ca
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.material3.MaterialTheme
@@ -1344,6 +1345,7 @@ private fun CodeEditorContent(
             EditorCommands.TOGGLE_CASE -> editorSession.toggleCase()
             EditorCommands.SORT_LINES -> editorSession.sortLines()
             EditorCommands.TOGGLE_BOOKMARK -> editorSession.toggleBookmark()
+            EditorCommands.TOGGLE_BREAKPOINT -> editorSession.toggleBreakpoint()
 
             EditorCommands.MOVE_LINE_UP -> editorSession.moveLines(-1)
             EditorCommands.MOVE_LINE_DOWN -> editorSession.moveLines(1)
@@ -2025,6 +2027,17 @@ private fun BoxScope.EditorOverlayLayers(
         gutterShift = geometry::gutterShift,
     )
 
+    DebugGutterLayer(
+        session = editorSession,
+        metrics = metrics,
+        vlayout = geometry.vlayout,
+        vOffset = geometry.vOffset,
+        gutterWidthPx = gutterWidthPx,
+        breakpointColor = colors.error,
+        executionColor = colors.accent,
+        gutterShift = geometry::gutterShift,
+    )
+
     ChangeMarkersLayer(
         session = editorSession,
         markers = changeMarkers,
@@ -2194,6 +2207,7 @@ private fun EditorCanvasLayer(
     onLinkClick: (Int) -> Unit,
 ) {
     var pointerOverGutter by remember { mutableStateOf(false) }
+    val screenReader = rememberScreenReaderOn() || LocalDescribeEditor.current
     Box(
         Modifier
             .editorInput(
@@ -2227,6 +2241,11 @@ private fun EditorCanvasLayer(
                 onContextMenu = onContextMenu,
                 onLinkClick = onLinkClick,
             )
+            // On the same node as the focus target, so a screen reader finds one edit box holding the code.
+            .editorSemantics(editorSession, enabled = screenReader) {
+                runCatching { focus.requestFocus() }
+                editorSession.ime.show()
+            }
             // A text (I-beam) cursor over the code, and the normal arrow over the gutter, as in IntelliJ. Reads
             // the hover position on the Initial pass without consuming it, so the editor's input is untouched.
             .pointerInput(gutterWidthPx) {
@@ -2620,6 +2639,7 @@ private fun BoxScope.CompletionPopupLayer(
                         onAccept(item) // accept the tapped row, not the (stale) currently-selected index
                     },
                     onHover = { completion.selected = it },
+                    onClose = if (isMobilePlatform) ({ completion.dismiss() }) else null,
                 )
             }
         }
@@ -2640,15 +2660,17 @@ private fun SignatureHelpLayer(
     if (sigHelp != null && !sig.dismissed && engaged && sigHelp.signatures.isNotEmpty()) {
         val gapPx = with(LocalDensity.current) { 6.dp.roundToPx() }
         // In the pane, not a `Popup` (see [aboveLineInPane]): it stays up for as long as the caret is in a call.
-        SignatureHelpPopup(
-            sigHelp,
+        WithPopupClose(
+            onClose = if (isMobilePlatform) ({ sig.dismiss() }) else null,
             modifier = Modifier.aboveLineInPane(
                 anchor = { caretGeometry(caretOffset).let { (_, x, top) -> x to top } },
                 lineHeightPx = lineHeightPx,
                 gapPx = gapPx,
                 minX = gutterWidthPx.roundToInt(),
             ),
-        )
+        ) {
+            SignatureHelpPopup(sigHelp, modifier = Modifier.weight(1f, fill = false))
+        }
     }
 }
 

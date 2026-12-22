@@ -278,6 +278,23 @@ Nunca recopilamos su código, nombres de archivos o proyectos, lo que escribe o 
     <string name="buildc_tab_log">Registro</string>
     <string name="buildc_tab_steps">Pasos</string>
     <string name="buildc_tab_logcat">Logcat</string>
+    <string name="buildc_tab_debug">Depurar</string>
+    <string name="debug_resume">Reanudar</string>
+    <string name="debug_pause">Pausar</string>
+    <string name="debug_step_over">Paso por encima</string>
+    <string name="debug_step_into">Entrar</string>
+    <string name="debug_step_out">Salir</string>
+    <string name="debug_frames">Marcos</string>
+    <string name="debug_variables">Variables</string>
+    <string name="debug_running">En ejecución. Se detiene en el siguiente punto de interrupción.</string>
+    <string name="debug_ended">El programa ha terminado.</string>
+    <string name="debug_idle">Elige Depurar en el menú Ejecutar para ejecutar el programa y detenerlo en sus puntos de interrupción. Toca junto a un número de línea para poner uno.</string>
+    <string name="debug_no_variables">No hay variables aquí.</string>
+    <string name="debug_no_source">(sin código fuente)</string>
+    <string name="debug_paused">En pausa</string>
+    <string name="debug_paused_breakpoint">En pausa en un punto de interrupción</string>
+    <string name="debug_paused_step">En pausa tras un paso</string>
+    <string name="debug_paused_exception">En pausa por una excepción</string>
     <string name="buildc_filter_all">Todos %1$d</string>
     <string name="buildc_filter_errors">Errores %1$d</string>
     <string name="buildc_filter_warnings">Advertencias %1$d</string>
@@ -340,6 +357,7 @@ Nunca recopilamos su código, nombres de archivos o proyectos, lo que escribe o 
     <string name="symbolbar_move_line_up">Subir línea</string>
     <string name="symbolbar_move_line_down">Bajar línea</string>
     <string name="symbolbar_duplicate_line">Duplicar línea</string>
+    <string name="symbolbar_delete_line">Eliminar línea</string>
     <string name="symbolbar_next_problem">Siguiente problema</string>
 
     <!-- Editor bottom nav / breadcrumb -->
@@ -420,6 +438,8 @@ Nunca recopilamos su código, nombres de archivos o proyectos, lo que escribe o 
     <string name="edchrome_nothing_to_run">Nada que ejecutar</string>
     <string name="run_choose_task">Elegir qué ejecutar</string>
     <string name="run_current_file">Archivo actual</string>
+    <string name="run_clean_project">Limpiar proyecto</string>
+    <string name="run_clean_project_hint">Borra la salida de compilación; la próxima compilación empieza de cero</string>
     <string name="edchrome_no_matching_tasks">No hay tareas coincidentes</string>
     <string name="edchrome_build_variant">Variante de compilación</string>
     <string name="edchrome_no_variants">Sin variantes</string>
@@ -1413,6 +1433,7 @@ Nunca recopilamos su código, nombres de archivos o proyectos, lo que escribe o 
     <string name="clear">Borrar</string>
     <string name="back">Atrás</string>
     <string name="expand">Expandir</string>
+    <string name="collapse">Contraer</string>
     <string name="run">Ejecutar</string>
     <string name="stop">Detener</string>
     <string name="search">Buscar</string>
