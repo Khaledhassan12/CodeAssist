@@ -1283,6 +1283,7 @@ Nunca coletamos seu código, nomes de arquivos ou projetos, o que você digita o
     <string name="modcfg_feature_multiplatform">Kotlin Multiplatform</string>
     <string name="modcfg_feature_multiplatform_hint">Código compartilhado em commonMain com um alvo Android e um de desktop, alternáveis.</string>
     <string name="modcfg_run_config_hint">A classe main que o botão Executar inicia para este módulo. Deixe em branco para detectar automaticamente.</string>
+    <string name="modcfg_run_entry_hint">O que o botão Executar inicia neste módulo, como um arquivo. Deixe em branco para detectar automaticamente.</string>
     <string name="modcfg_auto_detected">%1$s  (detectado automaticamente)</string>
     <string name="modcfg_run_main_class_placeholder">ex.: com.example.Main</string>
     <string name="modcfg_auto_detect">Detectar automaticamente</string>
@@ -1626,7 +1627,7 @@ Nunca coletamos seu código, nomes de arquivos ou projetos, o que você digita o
     <string name="notif_show_less">Mostrar menos</string>
     <string name="notif_repeat_count">×%1$d</string>
     <string name="notif_kind_store">Loja</string>
-    <string name="notif_kind_update">Atualização da loja</string>
+    <string name="notif_kind_update">Atualização</string>
     <string name="notif_kind_build">Compilação</string>
     <string name="notif_kind_agent">Agente de IA</string>
     <string name="notif_kind_learn">Aprender</string>
@@ -2470,6 +2471,9 @@ Nunca coletamos seu código, nomes de arquivos ou projetos, o que você digita o
     <string name="plugins_get_intro">Plugins adicionam linguagens e ferramentas ao CodeAssist. Cada um é um app próprio: ele é baixado no navegador, o Android pede para você instalá-lo e depois ele aparece em Instalados para você permitir.</string>
     <string name="plugins_get_download">Baixar</string>
     <string name="plugins_get_update">Atualizar para %1$s</string>
+    <string name="plugins_updates_title">Atualizações</string>
+    <string name="plugins_whats_new">Novidades</string>
+    <string name="plugins_newer_needs_host">A versão %1$s requer o CodeAssist %2$s ou mais recente</string>
     <string name="plugins_get_installed">Instalado</string>
     <string name="plugins_get_needs_host">Requer o CodeAssist %1$s ou mais recente</string>
     <string name="plugins_get_release_notes">Notas da versão</string>

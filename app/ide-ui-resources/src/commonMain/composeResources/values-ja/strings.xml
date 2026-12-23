@@ -1090,7 +1090,7 @@
 <string name="notif_show_less">表示を減らす</string>
 <string name="notif_repeat_count">×%1$d</string>
 <string name="notif_kind_store">ストア</string>
-<string name="notif_kind_update">ストアのアップデート</string>
+<string name="notif_kind_update">アップデート</string>
 <string name="notif_kind_build">ビルド</string>
 <string name="notif_kind_agent">AIエージェント</string>
 <string name="notif_kind_learn">学習</string>
@@ -1700,6 +1700,9 @@
 <string name="plugins_get_intro">プラグインはCodeAssistに言語やツールを追加します。各プラグインは独立したアプリで、ブラウザーでダウンロードし、Androidのインストール確認を経て、「インストール済み」に表示されたら許可します。</string>
 <string name="plugins_get_download">ダウンロード</string>
 <string name="plugins_get_update">%1$sに更新</string>
+<string name="plugins_updates_title">アップデート</string>
+<string name="plugins_whats_new">新機能</string>
+<string name="plugins_newer_needs_host">バージョン%1$sにはCodeAssist %2$s以降が必要です</string>
 <string name="plugins_get_installed">インストール済み</string>
 <string name="plugins_get_needs_host">CodeAssist %1$s以降が必要です</string>
 <string name="plugins_get_release_notes">リリースノート</string>
@@ -2139,6 +2142,7 @@
     <string name="modcfg_feature_multiplatform">Kotlin Multiplatform</string>
     <string name="modcfg_feature_multiplatform_hint">commonMainの共有コードで、Androidとデスクトップのターゲットを切り替えられます。</string>
     <string name="modcfg_run_config_hint">このモジュールで「実行」ボタンが起動するメインクラスです。空欄にすると自動検出します。</string>
+    <string name="modcfg_run_entry_hint">このモジュールで「実行」ボタンが起動するもの（ファイルなど）です。空欄にすると自動検出します。</string>
     <string name="modcfg_auto_detected">%1$s（自動検出）</string>
     <string name="modcfg_run_main_class_placeholder">例：com.example.Main</string>
     <string name="modcfg_auto_detect">自動検出</string>

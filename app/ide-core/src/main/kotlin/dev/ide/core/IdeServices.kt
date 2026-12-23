@@ -421,8 +421,8 @@ class IdeServices private constructor(
         (env.container.getServiceOrNull(DEBUG_LAUNCHER) ?: dev.ide.core.debug.JvmDebugLauncher.forThisJvm())
             ?.let { dev.ide.core.debug.DebugProgramInterpreter(it, debugSessions) }
 
-    /** Whether a console program can be started under the debugger here. */
-    val canDebug: Boolean get() = debugInterpreter != null
+    /** The debuggers this project's runs can use: the JVM one above, and plugins' own. */
+    val debuggers = dev.ide.core.debug.Debuggers(debugSessions, debugInterpreter != null, platform.extensions)
     private val apkInstaller: ApkInstaller? = env.container.getServiceOrNull(APK_INSTALLER)
     private val appLogChannel: AppLogChannel? = env.container.getServiceOrNull(APP_LOG_CHANNEL)
 
@@ -660,6 +660,7 @@ class IdeServices private constructor(
         override val androidTools get() = this@IdeServices.androidTools
         override val programInterpreter get() = this@IdeServices.programInterpreter
         override val debugInterpreter get() = this@IdeServices.debugInterpreter
+        override val debuggers get() = this@IdeServices.debuggers
         override val apkInstaller get() = this@IdeServices.apkInstaller
         override val appLogChannel get() = this@IdeServices.appLogChannel
         override fun modules() = this@IdeServices.modules()
@@ -1378,7 +1379,8 @@ class IdeServices private constructor(
         // (the runtime `NoClassDefFoundError: kotlin/collections/CollectionsKt`); previously the library was
         // created ONLY when absent and never re-verified, so a since-deleted jar was never re-extracted.
         val existing = store.workspace.libraryTable.byName(libName)
-        val jar = BundledKotlinStdlib.extractTo(store.rootPath.resolve(".platform")) ?: BundledKotlinStdlib.hostJar()
+        val platformDir = store.rootPath.resolve(".platform")
+        val jar = BundledKotlinStdlib.extractTo(platformDir) ?: BundledKotlinStdlib.hostJar()
         if (jar != null) {
             val want = store.vfs.fileFor(jar)
             val healthy = existing != null && existing.classesRoots.map { it.path } == listOf(want.path) &&
@@ -1389,6 +1391,8 @@ class IdeServices private constructor(
                     addClassesRoot(want)
                     commit()
                 }
+                // After an update that ships a newer Kotlin, the copy the library pointed at until now.
+                if (jar.parent == platformDir) BundledKotlinStdlib.deleteOutdated(platformDir, jar)
             }
         } else if (existing == null) {
             return // no bundled resource, no host jar, and nothing declared yet → can't provision
@@ -5294,6 +5298,12 @@ class IdeServices private constructor(
             ?: return owned(
                 "Real-view resources unavailable (${linked?.error ?: "build the project once"}) — showing owned rendering"
             )
+        // The build's table holds the layout as it was last built, not the live buffer: say so with the frame.
+        val staleResources = if (sourceResources || linked?.resourcesAp != null) null else {
+            val why = linked?.error ?: "resource linking unavailable"
+            Log.logger("ide.preview").warn("real-view: live relink failed ($why); rendering the last build's resources")
+            dev.ide.preview.PreviewProblem("real-view", "Showing the last build, not your edits: $why")
+        }
         // The R.jar: prefer the relink's (ids match the relinked arsc AND it covers every lib package); fall
         // back to the build's if the relink didn't produce one (e.g. it used the build's compiled-flats base).
         val rJar = if (sourceResources) null else linked?.rJar?.takeIf { Files.exists(it) }
@@ -5430,7 +5440,7 @@ class IdeServices private constructor(
             renderedArgbHeight = if (argb != null) result.height else 0,
             viewTree = viewTree,
             // The views that rendered as a stand-in or failed mid-frame (the rest of the frame rendered).
-            problems = result.problems.map { line ->
+            problems = listOfNotNull(staleResources) + result.problems.map { line ->
                 dev.ide.preview.PreviewProblem(line.substringBefore('\t'), line.substringAfter('\t', line))
             },
         )
