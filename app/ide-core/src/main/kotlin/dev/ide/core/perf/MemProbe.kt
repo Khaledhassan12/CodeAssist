@@ -1,5 +1,7 @@
 package dev.ide.core.perf
 
+import java.lang.ref.WeakReference
+
 /**
  * Phase-0 instrumentation for the build-process-isolation investigation (see
  * `docs/build-process-isolation.md`). Before splitting the build/run into its own OS process we need to
@@ -34,24 +36,86 @@ internal data class MemSample(
     val headroomMb: Long,
     /** Sample count when this is a peak summary (1 for a single reading). */
     val samples: Int = 1,
+    /** What was still in use after recent garbage collections ([LiveHeap]); null before the first of them. */
+    val liveMb: Long? = null,
 ) {
     fun fmt(): String =
-        "used=${usedMb}MB / max=${maxMb}MB (headroom=${headroomMb}MB)" + if (samples > 1) " [$samples samples]" else ""
+        "used=${usedMb}MB / max=${maxMb}MB (headroom=${headroomMb}MB)" +
+            (liveMb?.let { " live=${it}MB" } ?: "") + if (samples > 1) " [$samples samples]" else ""
 
     /** String-only props for an analytics event — heap numbers only, never user content. */
     fun props(): Map<String, String> = mapOf(
         "heap_used_mb" to usedMb.toString(),
         "heap_max_mb" to maxMb.toString(),
         "heap_headroom_mb" to headroomMb.toString(),
-    )
+    ) + (liveMb?.let { mapOf("heap_live_mb" to it.toString()) } ?: emptyMap())
 
     companion object {
         fun now(): MemSample {
             val rt = Runtime.getRuntime()
             val max = rt.maxMemory()
             val used = rt.totalMemory() - rt.freeMemory()
-            return MemSample(used / MB_BYTES, max / MB_BYTES, (max - used) / MB_BYTES)
+            return MemSample(used / MB_BYTES, max / MB_BYTES, (max - used) / MB_BYTES, liveMb = LiveHeap.bytes?.let { it / MB_BYTES })
         }
+    }
+}
+
+/**
+ * How much of the Java heap is really in use, as opposed to garbage nobody has collected yet.
+ *
+ * `totalMemory - freeMemory` counts both, and ART lets garbage pile up to the ceiling before it collects: a build
+ * that needed under 300 MB read 576 of 576 MB. Right after a collection the same reading is close to the truth,
+ * and the finalizer of an otherwise unreachable object says when that is. This only listens; it never asks for a
+ * collection.
+ *
+ * A finalizer that arms the next one, as the Android framework does to notice its own collections, rather than a
+ * thread waiting on a reference queue: the waiting frame never returns, so once R8 inlines the allocation into
+ * it, a register there keeps the object reachable and no collection is ever noticed.
+ */
+internal object LiveHeap {
+    private val estimate = LiveHeapEstimate()
+
+    /** In use after the recent collections, or null before the first one seen. */
+    val bytes: Long? get() = estimate.bytes
+
+    /** Collections seen so far, so a window can tell a reading of its own from one left by earlier work. */
+    @Volatile var collections = 0L
+        private set
+
+    @Volatile private var armed: WeakReference<Watcher>? = null
+
+    fun start() {
+        if (armed != null) return
+        synchronized(this) { if (armed == null) arm() }
+    }
+
+    private fun arm() { armed = WeakReference(Watcher()) }
+
+    private class Watcher {
+        @Suppress("unused", "ProtectedInFinal")
+        protected fun finalize() {
+            val rt = Runtime.getRuntime()
+            estimate.collected(rt.totalMemory() - rt.freeMemory())
+            collections++
+            arm()
+        }
+    }
+}
+
+/**
+ * Turns after-collection readings into [bytes]: the lower of the last two. A young collection leaves garbage in
+ * the old generation behind, so one reading alone can be far too high; the next collection exposes it. Memory
+ * really in use survives both.
+ */
+internal class LiveHeapEstimate {
+    private var last = -1L
+
+    @Volatile var bytes: Long? = null
+        private set
+
+    fun collected(usedBytes: Long) {
+        bytes = if (last < 0) usedBytes else minOf(last, usedBytes)
+        last = usedBytes
     }
 }
 
@@ -66,14 +130,21 @@ internal class PeakHeap {
     private var maxUsed = 0L
     private var minHeadroom = Long.MAX_VALUE
     private var maxSeen = 0L
+    private var maxLive = -1L
     private var count = 0
+
+    init { LiveHeap.start() }
+
+    private val collectionsBefore = LiveHeap.collections
 
     fun record() {
         val rt = Runtime.getRuntime()
         val max = rt.maxMemory()
         val used = rt.totalMemory() - rt.freeMemory()
         val headroom = max - used
+        val live = if (LiveHeap.collections > collectionsBefore) LiveHeap.bytes else null
         synchronized(lock) {
+            if (live != null && live > maxLive) maxLive = live
             if (used > maxUsed) maxUsed = used
             if (headroom < minHeadroom) minHeadroom = headroom
             if (max > maxSeen) maxSeen = max
@@ -87,6 +158,7 @@ internal class PeakHeap {
             maxMb = maxSeen / MB_BYTES,
             headroomMb = (if (minHeadroom == Long.MAX_VALUE) 0L else minHeadroom).coerceAtLeast(0) / MB_BYTES,
             samples = count.coerceAtLeast(1),
+            liveMb = if (maxLive < 0) null else maxLive / MB_BYTES,
         )
     }
 }
